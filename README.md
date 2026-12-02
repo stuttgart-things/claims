@@ -120,6 +120,13 @@ withdrawn. While a teardown runs, `claims orders watch` does not stop at
 claims orders teardown ord-0123456789ab --auto-merge --wait
 ```
 
+The catalog (`claims templates`, the pickers and form of `claims order`) needs
+machinery-order-service v0.20.0 or later; against an older one
+`claims templates` falls back to claim-machinery-api with a warning, and an
+interactive `claims order` fails (a programmatic one does not read it as a
+precondition, see below). `claims templates -o json` prints the catalog's
+objects as the service sends them, with `managementClusters`.
+
 `claims templates` and the form of `claims order` show the template as your
 role profile narrows it: shorter enums, and fields the profile fixes are not
 asked (`claims templates <name>` shows them as `fixed: <value>`). At a terminal

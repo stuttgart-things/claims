@@ -163,7 +163,11 @@ func runTemplates(out io.Writer, args []string) error {
 		return err
 	}
 	if url, _, _ := orderServiceURL(); url != "" {
-		return runCatalogTemplates(out, args)
+		err := runCatalogTemplates(out, args)
+		if !noCatalog(err) {
+			return err
+		}
+		warnf("the order service has no template catalog (machinery-order-service before v0.20.0, or not configured)")
 	}
 	warnf("no order service URL: templates of claim-machinery-api, not filtered by management cluster (set --orders-url, $" + EnvOrdersURL + " or the endpoint's orders-url)")
 	target, err := resolveAPITarget(orderAPIURLFlag, false)
@@ -206,6 +210,17 @@ func runTemplates(out io.Writer, args []string) error {
 	return nil
 }
 
+// noCatalog: the order service answered that it has no catalog (501), or
+// the list route is missing (404 from an older service).
+func noCatalog(err error) bool {
+	var apiErr *templates.APIError
+	return errors.As(err, &apiErr) && (apiErr.Status == 501 || errors.Is(err, errNoCatalogRoute))
+}
+
+// errNoCatalogRoute marks a 404 of the catalog list: the route itself is
+// missing (a template list never 404s).
+var errNoCatalogRoute = errors.New("no catalog route")
+
 // runCatalogTemplates is claims templates from the order service's catalog.
 func runCatalogTemplates(out io.Writer, args []string) error {
 	svc, err := resolveOrderService()
@@ -216,7 +231,7 @@ func runCatalogTemplates(out io.Writer, args []string) error {
 		ct, err := svc.client.Template(args[0])
 		var apiErr *templates.APIError
 		if errors.As(err, &apiErr) && apiErr.Status == 404 {
-			return &templates.APIError{Status: 404, Message: fmt.Sprintf("you cannot order template %q: %s (list what you can: claims templates)", args[0], apiErr.Message)}
+			return &templates.APIError{Status: 404, Message: cannotOrder(args[0], apiErr.Message)}
 		}
 		if err != nil {
 			return err
@@ -227,6 +242,10 @@ func runCatalogTemplates(out io.Writer, args []string) error {
 		return printTemplate(out, &ct.Template, ct.Clusters)
 	}
 	list, err := svc.client.Templates()
+	var apiErr *templates.APIError
+	if errors.As(err, &apiErr) && apiErr.Status == 404 {
+		return fmt.Errorf("%w: %w", errNoCatalogRoute, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -497,11 +516,14 @@ func runOrder(out io.Writer, args []string) error {
 				}
 			}
 		} else {
-			if missing := missingRequired(tmpl, p); len(missing) > 0 {
+			if missing := missingRequired(tmpl, withFixed(tmpl, p)); len(missing) > 0 {
 				return usagef("missing required parameters: %s (pass -p name=value; see claims templates %s)", strings.Join(missing, ", "), tmpl.Metadata.Name)
 			}
+			if !slices.Contains(ct.ClusterNames(), req.ManagementCluster) {
+				warnf(fmt.Sprintf("the catalog does not offer %s on %s for you (it does on: %s); ordering anyway, the service decides", req.Template, req.ManagementCluster, strings.Join(ct.ClusterNames(), ", ")))
+			}
 		}
-		p = dropInactive(io.Discard, tmpl, p)
+		p = dropInactiveAsServer(tmpl, p)
 	}
 	req.Parameters = p
 
@@ -625,9 +647,48 @@ func catalogTemplate(svc *orderService, req *orders.CreateRequest, interactive b
 	ct, err := svc.catalog.Template(req.Template)
 	var apiErr *templates.APIError
 	if errors.As(err, &apiErr) && apiErr.Status == 404 {
-		return nil, &templates.APIError{Status: 404, Message: fmt.Sprintf("you cannot order template %q: %s (list what you can: claims templates)", req.Template, apiErr.Message)}
+		return nil, &templates.APIError{Status: 404, Message: cannotOrder(req.Template, apiErr.Message)}
 	}
 	return ct, err
+}
+
+// withFixed is p as the service sees it: a field the caller's role profile
+// fixes has its fixed value, whatever was given. Which fields are active
+// (showWhen) and required follows from this, not from the given values.
+func withFixed(t *templates.ClaimTemplate, p map[string]any) map[string]any {
+	out := make(map[string]any, len(p))
+	for k, v := range p {
+		out[k] = v
+	}
+	for _, prm := range t.Spec.Parameters {
+		if prm.Fixed && prm.Default != nil {
+			out[prm.Name] = prm.Default
+		}
+	}
+	return out
+}
+
+// dropInactiveAsServer drops from p the values of parameters that do not
+// apply, judged on withFixed(p); the values kept are sent as given.
+func dropInactiveAsServer(t *templates.ClaimTemplate, p map[string]any) map[string]any {
+	keep := dropInactive(io.Discard, t, withFixed(t, p))
+	out := make(map[string]any, len(p))
+	for k, v := range p {
+		if _, ok := keep[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// cannotOrder is the message for a template the catalog does not serve.
+func cannotOrder(name, why string) string {
+	msg := fmt.Sprintf("you cannot order template %q", name)
+	// the service's reason starts with the name itself: say it once
+	if why = strings.TrimPrefix(why, fmt.Sprintf("template %q: ", name)); why != "" {
+		msg += ": " + why
+	}
+	return msg + " (list what you can: claims templates)"
 }
 
 // warnFixed warns (stderr) about every value given for a field the caller's
@@ -681,6 +742,7 @@ func pickCluster(cs []orders.CatalogCluster) (string, error) {
 		return "", errors.New("no management cluster takes this template for you")
 	}
 	if len(cs) == 1 {
+		warnf("ordering on " + cs[0].Name + ", the only management cluster that takes this template for you")
 		return cs[0].Name, nil
 	}
 	opts := []huh.Option[string]{}

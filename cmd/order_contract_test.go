@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stuttgart-things/claims/internal/orders"
+	"github.com/stuttgart-things/claims/internal/templates"
 )
 
 // TestOrderContract pins what scripts rely on from
@@ -58,6 +59,7 @@ func TestOrderContract(t *testing.T) {
 		"catalog 500":     {status: 500},
 		"catalog 503":     {status: 503},
 		"catalog timeout": {delay: 200 * time.Millisecond},
+		"catalog garbage": {status: -1},
 	}
 	for rowName, row := range rows {
 		for catName, cat := range catalogs {
@@ -194,5 +196,46 @@ func TestPickClusterSingle(t *testing.T) {
 	}
 	if _, err := pickCluster(nil); err == nil {
 		t.Error("no cluster: no error")
+	}
+}
+
+// Which fields apply and which are required follows the fixed values, as
+// on the server, not a value given for a fixed field; values kept are sent
+// as given.
+func TestFixedControlsShowWhen(t *testing.T) {
+	tmpl := &templates.ClaimTemplate{Spec: templates.ClaimTemplateSpec{Parameters: []templates.Parameter{
+		{Name: "use_case", Hidden: true, Fixed: true, Default: "dev", Enum: []string{"dev"}},
+		{Name: "dev_size", Required: true, ShowWhen: map[string][]string{"use_case": {"dev"}}},
+		{Name: "prod_tier", ShowWhen: map[string][]string{"use_case": {"prod"}}},
+	}}}
+	p := map[string]any{"use_case": "prod", "prod_tier": "gold"}
+	if got := missingRequired(tmpl, withFixed(tmpl, p)); len(got) != 1 || got[0] != "dev_size" {
+		t.Errorf("missing %v, want [dev_size] (use_case is fixed to dev)", got)
+	}
+	p["dev_size"] = "s"
+	sent := dropInactiveAsServer(tmpl, p)
+	if _, ok := sent["prod_tier"]; ok {
+		t.Errorf("prod_tier sent though use_case is fixed to dev: %v", sent)
+	}
+	if sent["dev_size"] != "s" || sent["use_case"] != "prod" {
+		t.Errorf("sent %v, want dev_size and use_case as given", sent)
+	}
+}
+
+// Against an order service without a catalog (501, or an older one without
+// the route: 404 on the list) claims templates falls back to
+// claim-machinery-api.
+func TestTemplatesOlderOrderService(t *testing.T) {
+	for _, status := range []int{501, 404} {
+		f := setupOrderTest(t)
+		f.catalogStatus = status
+		var warn, out bytes.Buffer
+		warnOut = &warn
+		if err := runTemplates(&out, nil); err != nil {
+			t.Fatalf("%d: %v", status, err)
+		}
+		if !strings.Contains(warn.String(), "no template catalog") || !strings.Contains(out.String(), "vm") {
+			t.Errorf("%d: warn %q out %q", status, warn.String(), out.String())
+		}
 	}
 }

@@ -28,7 +28,7 @@ type fakeOrderService struct {
 	teardowns []map[string]any
 
 	// contract knobs (TestOrderContract)
-	catalogStatus int           // non-zero: the catalog answers this status
+	catalogStatus int           // non-zero: the catalog answers this status (-1: 200, not JSON)
 	catalogDelay  time.Duration // the catalog answers this late
 	catalogReads  int
 	postID        string // the ID a created order gets (default ord-1)
@@ -61,6 +61,10 @@ func (f *fakeOrderService) catalogRead(w http.ResponseWriter) bool {
 	f.mu.Unlock()
 	if delay > 0 {
 		time.Sleep(delay)
+	}
+	if status == -1 { // 200 with a body that does not decode
+		_, _ = w.Write([]byte("<html>not json</html>"))
+		return false
 	}
 	if status != 0 {
 		w.WriteHeader(status)
