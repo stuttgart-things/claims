@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -84,11 +85,19 @@ func addOrderServiceFlags(c *cobra.Command) {
 // --api-token / client credentials are given.
 type orderService struct {
 	client *orders.Client
-	api    apiTarget // zero when no API endpoint is known
-	apiErr error
+	// catalog reads the template catalog, with a shorter timeout: a
+	// programmatic order goes on without it.
+	catalog *orders.Client
+	api     apiTarget // zero when no API endpoint is known
+	apiErr  error
 }
 
-func resolveOrderService() (*orderService, error) {
+// catalogTimeout bounds one read of the order service's template catalog.
+var catalogTimeout = 15 * time.Second
+
+// orderServiceURL is --orders-url, $CLAIM_ORDERS_URL or the endpoint's
+// orders-url, in that order; "" when none is set.
+func orderServiceURL() (string, apiTarget, error) {
 	target, targetErr := resolveAPITarget(orderAPIURLFlag, false)
 	url := ordersURLFlag
 	if url == "" {
@@ -97,6 +106,11 @@ func resolveOrderService() (*orderService, error) {
 	if url == "" && targetErr == nil {
 		url = target.Endpoint.OrdersURL
 	}
+	return url, target, targetErr
+}
+
+func resolveOrderService() (*orderService, error) {
+	url, target, targetErr := orderServiceURL()
 	if url == "" {
 		fix := "pass --orders-url <url>, set " + EnvOrdersURL + ", or add it to the endpoint: claims endpoint add <name> <api-url> --orders-url <url>"
 		return nil, usagef("no machinery-order-service URL\n%s", fix)
@@ -112,21 +126,12 @@ func resolveOrderService() (*orderService, error) {
 	if auth == nil {
 		warnf("no login for the order service: run `claims login`, or pass --api-token / --api-oidc-*")
 	}
-	svc := &orderService{client: orders.New(url, auth.HTTPClient(30*time.Second)), api: target, apiErr: targetErr}
+	svc := &orderService{
+		client:  orders.New(url, auth.HTTPClient(30*time.Second)),
+		catalog: orders.New(url, auth.HTTPClient(catalogTimeout)),
+		api:     target, apiErr: targetErr,
+	}
 	return svc, nil
-}
-
-// templatesClient is the claim-machinery-api client for template
-// definitions, or an error naming what is missing.
-func (s *orderService) templatesClient() (*templates.Client, error) {
-	if s.apiErr != nil {
-		return nil, s.apiErr
-	}
-	auth, err := resolveAPIAuth()
-	if err != nil {
-		return nil, err
-	}
-	return newAPIClient(splitAPIURLs(s.api.URL)[0], auth), nil
 }
 
 // claims templates
@@ -134,10 +139,16 @@ func (s *orderService) templatesClient() (*templates.Client, error) {
 var templatesCmd = &cobra.Command{
 	Use:     "templates [name]",
 	GroupID: groupClaims,
-	Short:   "List the claim templates, or show one template's parameters",
-	Long: `Lists the claim templates of claim-machinery-api with title and
-description, or with a name the template's parameters (required, default,
-allowed values, when they apply). Needs only the API login, no repository.`,
+	Short:   "List the templates you can order, or show one template's parameters",
+	Long: `Lists the templates you can order, from the catalog of
+machinery-order-service: only what your role may order and some management
+cluster takes, with those clusters. With a name it shows the template's
+parameters as your role profile narrows them (required, default, allowed
+values, fixed values, when they apply). Needs only the login, no repository.
+
+Without an order service URL (--orders-url, $CLAIM_ORDERS_URL or the
+endpoint's orders-url) the list comes from claim-machinery-api directly and
+is not filtered by management cluster.`,
 	Example: `  claims templates
   claims templates native-vm-labul-proxmox
   claims templates -o json`,
@@ -151,6 +162,14 @@ func runTemplates(out io.Writer, args []string) error {
 	if err := checkOutput(); err != nil {
 		return err
 	}
+	if url, _, _ := orderServiceURL(); url != "" {
+		err := runCatalogTemplates(out, args)
+		if !noCatalog(err) {
+			return err
+		}
+		warnf("the order service has no template catalog (machinery-order-service before v0.20.0, or not configured)")
+	}
+	warnf("no order service URL: templates of claim-machinery-api, not filtered by management cluster (set --orders-url, $" + EnvOrdersURL + " or the endpoint's orders-url)")
 	target, err := resolveAPITarget(orderAPIURLFlag, false)
 	if err != nil {
 		return err
@@ -171,7 +190,7 @@ func runTemplates(out io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
-		return printTemplate(out, t)
+		return printTemplate(out, t, nil)
 	}
 	list, err := client.FetchTemplates()
 	if err != nil {
@@ -191,7 +210,67 @@ func runTemplates(out io.Writer, args []string) error {
 	return nil
 }
 
-func printTemplate(out io.Writer, t *templates.ClaimTemplate) error {
+// noCatalog: the order service answered that it has no catalog (501), or
+// the list route is missing (404 from an older service).
+func noCatalog(err error) bool {
+	var apiErr *templates.APIError
+	return errors.As(err, &apiErr) && (apiErr.Status == 501 || errors.Is(err, errNoCatalogRoute))
+}
+
+// errNoCatalogRoute marks a 404 of the catalog list: the route itself is
+// missing (a template list never 404s).
+var errNoCatalogRoute = errors.New("no catalog route")
+
+// runCatalogTemplates is claims templates from the order service's catalog.
+func runCatalogTemplates(out io.Writer, args []string) error {
+	svc, err := resolveOrderService()
+	if err != nil {
+		return err
+	}
+	if len(args) == 1 {
+		ct, err := svc.client.Template(args[0])
+		var apiErr *templates.APIError
+		if errors.As(err, &apiErr) && apiErr.Status == 404 {
+			return &templates.APIError{Status: 404, Message: cannotOrder(args[0], apiErr.Message)}
+		}
+		if err != nil {
+			return err
+		}
+		if outputFlag == "json" {
+			return writeRaw(out, ct.Raw)
+		}
+		return printTemplate(out, &ct.Template, ct.Clusters)
+	}
+	list, err := svc.client.Templates()
+	var apiErr *templates.APIError
+	if errors.As(err, &apiErr) && apiErr.Status == 404 {
+		return fmt.Errorf("%w: %w", errNoCatalogRoute, err)
+	}
+	if err != nil {
+		return err
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Template.Metadata.Name < list[j].Template.Metadata.Name })
+	if outputFlag == "json" {
+		items := make([]json.RawMessage, 0, len(list))
+		for _, ct := range list {
+			items = append(items, ct.Raw)
+		}
+		return writeJSON(out, items)
+	}
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "NAME\tTYPE\tCLUSTERS\tTITLE")
+	for _, ct := range list {
+		t := ct.Template
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", t.Metadata.Name, t.Spec.Type, strings.Join(ct.ClusterNames(), ","), firstNonEmpty(t.Metadata.Title, t.Metadata.Description))
+	}
+	_ = tw.Flush()
+	_, _ = fmt.Fprintln(out, "\nParameters of one: claims templates <name>; order: claims order <name>")
+	return nil
+}
+
+// printTemplate shows t's parameters; clusters, when known, are the
+// management clusters it can be ordered on.
+func printTemplate(out io.Writer, t *templates.ClaimTemplate, clusters []orders.CatalogCluster) error {
 	if outputFlag == "json" {
 		return writeJSON(out, t)
 	}
@@ -199,10 +278,22 @@ func printTemplate(out io.Writer, t *templates.ClaimTemplate) error {
 	if d := firstNonEmpty(t.Metadata.Description, t.Metadata.Title); d != "" {
 		_, _ = fmt.Fprintf(out, "%s\n", d)
 	}
+	if len(clusters) > 0 {
+		names := make([]string, 0, len(clusters))
+		for _, c := range clusters {
+			names = append(names, c.Name)
+		}
+		_, _ = fmt.Fprintf(out, "Management clusters: %s\n", strings.Join(names, ", "))
+	}
 	_, _ = fmt.Fprintln(out)
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "PARAMETER\tREQUIRED\tDEFAULT\tALLOWED\tWHEN")
 	for _, p := range t.Spec.Parameters {
+		if p.Fixed {
+			// set by the caller's role profile: shown, never asked
+			_, _ = fmt.Fprintf(tw, "%s\t\t%v\tfixed: %v\t%s\n", p.Name, p.Default, p.Default, showWhenText(p.ShowWhen))
+			continue
+		}
 		if p.Hidden {
 			continue
 		}
@@ -376,32 +467,20 @@ func runOrder(out io.Writer, args []string) error {
 	}
 	p = params.MergeParams(p, inline)
 
-	// Template definitions: for the picker and the form (interactive), and to
-	// drop parameters that do not apply. Without claim-machinery-api the
-	// service still validates.
+	// The template from the order service's catalog: the caller's effective
+	// schema (role profile applied) and the clusters that take it.
+	// Interactive, it feeds the pickers and the form, and a failed read is
+	// an error. Programmatic, a failed read of any kind (401, 403, 404, 5xx,
+	// timeout) changes nothing: claims orders anyway and the service
+	// decides, so exit code and stdout depend only on the POST and --wait
+	// (scripts rely on that; the catalog can differ per identity).
+	ct, err := catalogTemplate(svc, &req, interactive)
+	if err != nil {
+		return err
+	}
 	var tmpl *templates.ClaimTemplate
-	if tc, terr := svc.templatesClient(); terr == nil {
-		if list, lerr := tc.FetchTemplates(); lerr == nil {
-			if req.Template == "" && interactive {
-				name, perr := pickTemplate(list)
-				if perr != nil {
-					return perr
-				}
-				req.Template = name
-			}
-			for i := range list {
-				if list[i].Metadata.Name == req.Template {
-					tmpl = &list[i]
-				}
-			}
-			if req.Template != "" && tmpl == nil {
-				return &templates.APIError{Status: 404, Message: fmt.Sprintf("no template %q (list them: claims templates)", req.Template)}
-			}
-		} else if interactive {
-			return lerr
-		}
-	} else if interactive {
-		return terr
+	if ct != nil {
+		tmpl = &ct.Template
 	}
 	if req.Template == "" {
 		return usagef("a template is required: claims order <template> (list them: claims templates)")
@@ -414,18 +493,17 @@ func runOrder(out io.Writer, args []string) error {
 		if !interactive {
 			return usagef("--cluster is required (list them: claims clusters)")
 		}
-		cs, err := svc.client.Clusters()
-		if err != nil {
-			return err
-		}
-		name, err := pickCluster(cs)
+		name, err := pickCluster(ct.Clusters)
 		if err != nil {
 			return err
 		}
 		req.ManagementCluster = name
+	} else if interactive && !slices.Contains(ct.ClusterNames(), req.ManagementCluster) {
+		return usagef("template %s cannot be ordered on %s for you; it can on: %s", req.Template, req.ManagementCluster, strings.Join(ct.ClusterNames(), ", "))
 	}
 
 	if tmpl != nil {
+		warnFixed(tmpl, p)
 		if interactive {
 			form := newParamForm(tmpl, p)
 			p, err = form.run(nil)
@@ -438,11 +516,14 @@ func runOrder(out io.Writer, args []string) error {
 				}
 			}
 		} else {
-			if missing := missingRequired(tmpl, p); len(missing) > 0 {
+			if missing := missingRequired(tmpl, withFixed(tmpl, p)); len(missing) > 0 {
 				return usagef("missing required parameters: %s (pass -p name=value; see claims templates %s)", strings.Join(missing, ", "), tmpl.Metadata.Name)
 			}
+			if !slices.Contains(ct.ClusterNames(), req.ManagementCluster) {
+				warnf(fmt.Sprintf("the catalog does not offer %s on %s for you (it does on: %s); ordering anyway, the service decides", req.Template, req.ManagementCluster, strings.Join(ct.ClusterNames(), ", ")))
+			}
 		}
-		p = dropInactive(io.Discard, tmpl, p)
+		p = dropInactiveAsServer(tmpl, p)
 	}
 	req.Parameters = p
 
@@ -462,7 +543,7 @@ func runOrder(out io.Writer, args []string) error {
 
 	o, err := svc.client.Create(req)
 	if err != nil {
-		return err
+		return refusedOrder(req, err)
 	}
 	if orderWait {
 		if outputFlag != "json" {
@@ -535,9 +616,114 @@ func conditionsMet(when map[string][]string, values map[string]any) bool {
 	return true
 }
 
-func pickTemplate(list []templates.ClaimTemplate) (string, error) {
+// catalogTemplate reads req.Template from the order service's catalog,
+// picking it first when interactive and none is given. Programmatic it
+// returns nil on any read error (see runOrder).
+func catalogTemplate(svc *orderService, req *orders.CreateRequest, interactive bool) (*orders.CatalogTemplate, error) {
+	if !interactive {
+		if req.Template == "" {
+			return nil, nil
+		}
+		ct, err := svc.catalog.Template(req.Template)
+		if err != nil {
+			return nil, nil
+		}
+		return ct, nil
+	}
+	if req.Template == "" {
+		list, err := svc.catalog.Templates()
+		if err != nil {
+			return nil, err
+		}
+		if len(list) == 0 {
+			return nil, errors.New("the order service offers you no template")
+		}
+		name, err := pickTemplate(list)
+		if err != nil {
+			return nil, err
+		}
+		req.Template = name
+	}
+	ct, err := svc.catalog.Template(req.Template)
+	var apiErr *templates.APIError
+	if errors.As(err, &apiErr) && apiErr.Status == 404 {
+		return nil, &templates.APIError{Status: 404, Message: cannotOrder(req.Template, apiErr.Message)}
+	}
+	return ct, err
+}
+
+// withFixed is p as the service sees it: a field the caller's role profile
+// fixes has its fixed value, whatever was given. Which fields are active
+// (showWhen) and required follows from this, not from the given values.
+func withFixed(t *templates.ClaimTemplate, p map[string]any) map[string]any {
+	out := make(map[string]any, len(p))
+	for k, v := range p {
+		out[k] = v
+	}
+	for _, prm := range t.Spec.Parameters {
+		if prm.Fixed && prm.Default != nil {
+			out[prm.Name] = prm.Default
+		}
+	}
+	return out
+}
+
+// dropInactiveAsServer drops from p the values of parameters that do not
+// apply, judged on withFixed(p); the values kept are sent as given.
+func dropInactiveAsServer(t *templates.ClaimTemplate, p map[string]any) map[string]any {
+	keep := dropInactive(io.Discard, t, withFixed(t, p))
+	out := make(map[string]any, len(p))
+	for k, v := range p {
+		if _, ok := keep[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// cannotOrder is the message for a template the catalog does not serve.
+func cannotOrder(name, why string) string {
+	msg := fmt.Sprintf("you cannot order template %q", name)
+	// the service's reason starts with the name itself: say it once
+	if why = strings.TrimPrefix(why, fmt.Sprintf("template %q: ", name)); why != "" {
+		msg += ": " + why
+	}
+	return msg + " (list what you can: claims templates)"
+}
+
+// warnFixed warns (stderr) about every value given for a field the caller's
+// role profile fixes: the server ignores and replaces it. The value is still
+// sent; the server decides.
+func warnFixed(t *templates.ClaimTemplate, p map[string]any) {
+	for _, prm := range t.Spec.Parameters {
+		if !prm.Fixed || prm.Default == nil {
+			continue
+		}
+		if v, ok := p[prm.Name]; ok && fmt.Sprint(v) != fmt.Sprint(prm.Default) {
+			warnf(fmt.Sprintf("%s is fixed by your profile to %v, your value is ignored", prm.Name, prm.Default))
+		}
+	}
+}
+
+// refusedOrder names the template in a 403 of the POST; the status, and
+// so the exit code (3), stays.
+func refusedOrder(req orders.CreateRequest, err error) error {
+	var apiErr *templates.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 403 {
+		return err
+	}
+	named := *apiErr
+	named.Message = fmt.Sprintf("order of template %s on %s refused: %s", req.Template, req.ManagementCluster, apiErr.Message)
+	if strings.Contains(apiErr.Message, "missing role") {
+		named.Message += " (list what you can order: claims templates)"
+	}
+	return &named
+}
+
+func pickTemplate(list []*orders.CatalogTemplate) (string, error) {
 	opts := make([]huh.Option[string], 0, len(list))
-	for _, t := range list {
+	for _, ct := range list {
+		t := ct.Template
 		label := t.Metadata.Name
 		if d := firstNonEmpty(t.Metadata.Title, t.Metadata.Description); d != "" {
 			label += "  " + d
@@ -549,20 +735,26 @@ func pickTemplate(list []templates.ClaimTemplate) (string, error) {
 	return name, err
 }
 
-func pickCluster(cs []orders.Cluster) (string, error) {
+// pickCluster offers the clusters the template can be ordered on; with
+// only one it takes that one without asking.
+func pickCluster(cs []orders.CatalogCluster) (string, error) {
+	if len(cs) == 0 {
+		return "", errors.New("no management cluster takes this template for you")
+	}
+	if len(cs) == 1 {
+		warnf("ordering on " + cs[0].Name + ", the only management cluster that takes this template for you")
+		return cs[0].Name, nil
+	}
 	opts := []huh.Option[string]{}
 	for _, c := range cs {
-		if c.Cordoned {
-			continue
-		}
 		label := c.Name
 		if c.Lab != "" {
 			label += "  (" + c.Lab + ")"
 		}
+		if !c.Ready && c.ReadyMessage != "" {
+			label += "  not ready: " + c.ReadyMessage
+		}
 		opts = append(opts, huh.NewOption(label, c.Name))
-	}
-	if len(opts) == 0 {
-		return "", errors.New("no management cluster takes orders")
 	}
 	var name string
 	err := huh.NewSelect[string]().Title("Management cluster").Options(opts...).Value(&name).Run()
@@ -987,12 +1179,8 @@ func writeRaw(out io.Writer, raw json.RawMessage) error {
 }
 
 func init() {
-	for _, c := range []*cobra.Command{templatesCmd} {
-		c.Flags().StringVarP(&orderAPIURLFlag, "api-url", "a", "", "claim-machinery-api URL (default: $CLAIM_API_URL, --endpoint, the current endpoint)")
-		addEndpointFlag(c)
-		addAPIAuthFlags(c)
-		addOutputFlag(c)
-	}
+	addOrderServiceFlags(templatesCmd)
+	addOutputFlag(templatesCmd)
 	for _, c := range []*cobra.Command{clustersCmd, orderCmd, ordersListCmd, ordersGetCmd, ordersWatchCmd, ordersCancelCmd, ordersTeardownCmd} {
 		addOrderServiceFlags(c)
 		addOutputFlag(c)

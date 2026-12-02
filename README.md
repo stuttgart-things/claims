@@ -38,14 +38,14 @@ go build -o claims .
 
 | Command | Description |
 |---------|-------------|
-| `claims templates` | List the claim templates, or one template's parameters (API login only) |
-| `claims order` | Order a claim through machinery-order-service: no git token, the service opens the PR |
-| `claims orders` | Follow orders: `list`, `get`, `watch`, `cancel` |
+| `claims templates` | List the templates you can order (the order service's catalog, with their management clusters), or one template's parameters as your role sees them |
+| `claims order` | **The way to order:** through machinery-order-service, no git token, the service opens the PR |
+| `claims orders` | Follow orders: `list`, `get`, `watch`, `cancel`, `teardown` |
 | `claims clusters` | List the management clusters orders can go to |
-| `claims render` | Render claim templates, save locally or via Git PR |
+| `claims render` | Render claim templates, save locally or via Git PR (`--create-pr`: platform / emergency path, orders go through `claims order`) |
 | `claims encrypt` | Create a SOPS-encrypted Kubernetes Secret via Git PR |
-| `claims delete` | Delete a claim via Git PR |
-| `claims change` (alias `resize`) | Change a claim (VM size, Ansible re-run) via Git PR |
+| `claims delete` | Delete a claim via Git PR (platform / emergency path; an order is torn down with `claims orders teardown`) |
+| `claims change` (alias `resize`) | Change a claim (VM size, Ansible re-run) via Git PR (platform / emergency path) |
 | `claims merge` | Merge an order, change or deletion PR (squash) after its checks |
 | `claims list` | List claims (registry and `*-xrs` directories) |
 | `claims login` | Log in to claim-machinery-api with ZITADEL (device flow) |
@@ -57,6 +57,10 @@ go build -o claims .
 | `claims version` | Print version information |
 
 ### order: through machinery-order-service, without a git token
+
+`claims order` is the default way to order. `render --create-pr`, `delete`
+and `change` open pull requests directly; they stay as the platform team's
+emergency path and give no order ID, no lifecycle and no entry in "my orders".
 
 `claims order` places an order with machinery-order-service, which renders it
 with your login, opens the pull request with its own GitHub identity and
@@ -78,8 +82,8 @@ At a terminal everything missing is asked for; without one (or with
 error naming the flag ([ADR 0001](docs/adr/0001-interactive-and-programmatic.md)):
 
 ```bash
-claims templates                                   # what can I order?
-claims templates native-vm-labul-proxmox           # its parameters
+claims templates                                   # what can I order, and where?
+claims templates native-vm-labul-proxmox           # its parameters as your role sees them
 claims clusters                                    # where can it go?
 claims order native-vm-labul-proxmox --cluster machinery-labul \
   -p name=demo -p size=small --reason "test VM"    # -> order ID, phase Ordered
@@ -116,8 +120,32 @@ withdrawn. While a teardown runs, `claims orders watch` does not stop at
 claims orders teardown ord-0123456789ab --auto-merge --wait
 ```
 
+The catalog (`claims templates`, the pickers and form of `claims order`) needs
+machinery-order-service v0.20.0 or later; against an older one
+`claims templates` falls back to claim-machinery-api with a warning, and an
+interactive `claims order` fails (a programmatic one does not read it as a
+precondition, see below). `claims templates -o json` prints the catalog's
+objects as the service sends them, with `managementClusters`.
+
+`claims templates` and the form of `claims order` show the template as your
+role profile narrows it: shorter enums, and fields the profile fixes are not
+asked (`claims templates <name>` shows them as `fixed: <value>`). At a terminal
+the cluster picker offers only the clusters that take the template, and takes
+the only one without asking. A value you pass with `-p` for a fixed field is
+still sent, and the service replaces it; claims warns on stderr
+(`<field> is fixed by your profile to <value>, your value is ignored`).
+
 `-o json` prints the service's objects. Exit codes: 0 ok, 1 error, 2 missing or
 invalid flag, 3 denied (401/403, the server's reason is shown), 4 not found.
+
+For scripts, `claims order … --wait --non-interactive -o json` keeps this
+contract (`cmd/order_contract_test.go`): exit 0 only when the order is
+`Ready` (stdout: the order as JSON; without `--wait`: once accepted); 3 only
+for 401/403; `Failed`, `Cancelled`, `--timeout`, a dropped connection, 5xx
+and 409 (e.g. a cordoned cluster) are 1, a 404 is 4, and stdout stays empty.
+The order is not cancelled when claims gives up or is interrupted: follow it
+with `claims orders watch`. Reading the catalog before the order never
+changes this: if it fails, claims orders anyway and the service decides.
 
 `render --stdout` and `--dry-run` order nothing, so they ask claim-machinery-api
 not to send an order notification (`notify=false`).

@@ -53,9 +53,13 @@ var (
 var renderCmd = &cobra.Command{
 	Use:     "render",
 	GroupID: groupClaims,
-	Short:   "Render claim templates, save locally or via Git PR",
-	Long:    `Connects to the claim-machinery API, fetches available templates, and provides an interactive form to render claims.`,
-	Run:     runRender,
+	Short:   "Render claim templates, save locally or via Git PR (--create-pr: platform / emergency path)",
+	Long: `Connects to the claim-machinery API, fetches available templates, and provides an interactive form to render claims.
+
+With --create-pr it opens the pull request itself: the platform team's
+emergency path, with no order ID, lifecycle or entry in "my orders". Orders
+go through 'claims order'.`,
+	Run: runRender,
 }
 
 func init() {

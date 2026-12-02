@@ -78,6 +78,12 @@ type Parameter struct {
 	// (claim-machinery-api#147).
 	AllowedOwners []string `json:"allowedOwners,omitempty"`
 	AnyOwner      bool     `json:"anyOwner,omitempty"`
+
+	// Fixed is set in a caller's effective schema (claim-machinery-api#154)
+	// for a field the caller's role profile fixes or hides: it is hidden
+	// and Default is its value. The server ignores and replaces any other
+	// value a non-admin sends for it.
+	Fixed bool `json:"fixed,omitempty"`
 }
 
 // Whoami is the caller as claim-machinery-api sees it
