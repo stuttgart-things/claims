@@ -49,8 +49,9 @@ type deleteXRFlags struct {
 var deleteCmd = &cobra.Command{
 	Use:     "delete",
 	GroupID: groupClaims,
-	Short:   "Delete a claim via Git PR",
-	Long: `Removes a Crossplane claim through a Git PR. Two layouts:
+	Short:   "Delete a claim via Git PR (platform / emergency path)",
+	Long: `Removes a Crossplane claim through a Git PR: the platform team's emergency
+path. An order is torn down with 'claims orders teardown <id>'. Two layouts:
 
 XR in an *-xrs directory (clusters/<lab>/<infra>/<x>-xrs/, e.g. machinery orders):
   name it with --kind/--name or --source-path (interactive: pick it with --xr,

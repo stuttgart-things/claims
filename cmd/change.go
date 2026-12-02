@@ -88,7 +88,7 @@ var changeCmd = &cobra.Command{
 	Use:     "change",
 	Aliases: []string{"resize"},
 	GroupID: groupClaims,
-	Short:   "Change a claim (VM size, Ansible re-run) via Git PR",
+	Short:   "Change a claim (VM size, Ansible re-run) via Git PR (platform / emergency path)",
 	Long: `Resize a VM claim (NativeVsphereVM, NativeProxmoxVM) in an *-xrs directory of
 the fleet repository, or re-run its AnsibleRun.
 

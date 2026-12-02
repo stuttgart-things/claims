@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -24,6 +26,48 @@ type fakeOrderService struct {
 	amGets    int
 	tdGets    int
 	teardowns []map[string]any
+
+	// contract knobs (TestOrderContract)
+	catalogStatus int           // non-zero: the catalog answers this status
+	catalogDelay  time.Duration // the catalog answers this late
+	catalogReads  int
+	postID        string // the ID a created order gets (default ord-1)
+	postStatus    int    // non-zero: POST /orders answers this status
+	postBody      map[string]any
+}
+
+// vmCatalog is the vm template as the order service's catalog serves it:
+// the effective schema (lab fixed by the role profile) and its clusters.
+func vmCatalog() map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"name": "vm", "title": "A VM"},
+		"spec": map[string]any{"type": "vm", "parameters": []any{
+			map[string]any{"name": "name", "type": "string", "required": true},
+			map[string]any{"name": "size", "type": "string", "required": true, "default": "small", "enum": []string{"small", "large"}},
+			map[string]any{"name": "disk", "type": "string", "showWhen": map[string]any{"size": []string{"large"}}},
+			map[string]any{"name": "lab", "type": "string", "hidden": true, "fixed": true, "default": "lab-a", "enum": []string{"lab-a"}},
+			map[string]any{"name": "owner", "type": "string", "identity": "owner",
+				"allowedOwners": []string{"user:default/jane", "group:default/ai-personas"}},
+		}},
+		"managementClusters": []any{map[string]any{"name": "mc-a", "lab": "lab-a", "ready": true}},
+	}
+}
+
+// catalogRead answers false after writing the knob's failure, if any.
+func (f *fakeOrderService) catalogRead(w http.ResponseWriter) bool {
+	f.mu.Lock()
+	f.catalogReads++
+	status, delay := f.catalogStatus, f.catalogDelay
+	f.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	if status != 0 {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "catalog says " + http.StatusText(status)})
+		return false
+	}
+	return true
 }
 
 func (f *fakeOrderService) handler(t *testing.T) http.Handler {
@@ -55,6 +99,23 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 			}},
 		})
 	})
+	mux.HandleFunc("GET /api/v1/templates", func(w http.ResponseWriter, r *http.Request) {
+		if !f.catalogRead(w) {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "TemplateList", "items": []any{vmCatalog()}})
+	})
+	mux.HandleFunc("GET /api/v1/templates/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if !f.catalogRead(w) {
+			return
+		}
+		if r.PathValue("name") != "vm" {
+			w.WriteHeader(404)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": fmt.Sprintf("template %q: you may not order it", r.PathValue("name"))})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(vmCatalog())
+	})
 	mux.HandleFunc("GET /api/v1/management-clusters", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"name": "mc-a", "lab": "lab-a", "cordoned": false,
 			"autoMerge": map[string]any{"rules": []any{map[string]any{"name": "personas", "groups": []string{"group:default/ai-personas"},
@@ -66,7 +127,16 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 		f.mu.Lock()
 		f.created = append(f.created, body)
 		f.auth = append(f.auth, r.Header.Get("Authorization"))
+		postID, postStatus, postBody := f.postID, f.postStatus, f.postBody
 		f.mu.Unlock()
+		if postStatus != 0 {
+			w.WriteHeader(postStatus)
+			_ = json.NewEncoder(w).Encode(postBody)
+			return
+		}
+		if postID == "" {
+			postID = "ord-1"
+		}
 		if body["autoMerge"] == true && body["parameters"].(map[string]any)["size"] != "small" {
 			w.WriteHeader(403)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "auto-merge not allowed on mc-a: personas: size=large not in [small]"})
@@ -83,7 +153,7 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 		}
 		w.WriteHeader(201)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"metadata": map[string]any{"name": "ord-1"},
+			"metadata": map[string]any{"name": postID},
 			"spec":     spec,
 			"status":   map[string]any{"phase": "Ordered", "message": "accepted"},
 		})
@@ -160,6 +230,10 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 		})
 	})
 	mux.HandleFunc("GET /api/v1/orders/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if id := r.PathValue("id"); strings.HasPrefix(id, "c-") {
+			contractOrder(w, id)
+			return
+		}
 		if r.PathValue("id") != "ord-1" {
 			w.WriteHeader(404)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "order not found"})
@@ -176,6 +250,37 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 		})
 	})
 	return mux
+}
+
+// contractOrder answers a read of a contract order c-<case>.
+func contractOrder(w http.ResponseWriter, id string) {
+	phase := map[string]string{"c-ready": "Ready", "c-failed": "Failed", "c-cancelled": "Cancelled", "c-stuck": "PROpen"}[id]
+	switch id {
+	case "c-drop": // the connection breaks off
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		panic(http.ErrAbortHandler)
+	case "c-503":
+		w.WriteHeader(503)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "unavailable"})
+		return
+	case "c-403":
+		w.WriteHeader(403)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "forbidden"})
+		return
+	case "c-404":
+		w.WriteHeader(404)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "order not found"})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"metadata": map[string]any{"name": id},
+		"status":   map[string]any{"phase": phase, "message": "contract " + phase},
+	})
 }
 
 func setupOrderTest(t *testing.T) *fakeOrderService {
@@ -195,6 +300,8 @@ func setupOrderTest(t *testing.T) *fakeOrderService {
 		orderWaitTimeout, watchInterval, watchUntil = time.Minute, time.Millisecond, ""
 		teardownReason, teardownAutoMerge, teardownWait, teardownTimeout = "", false, false, time.Minute
 		ordersURLFlag, orderAPIURLFlag = "", ""
+		catalogTimeout = 15 * time.Second
+		warnOut = io.Discard
 	}
 	reset()
 	t.Cleanup(reset)
@@ -256,6 +363,9 @@ func TestOrderProgrammatic(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "orderRoles") || exitCode(err) != exitCodeDenied {
 		t.Errorf("denied: %v (exit %d)", err, exitCode(err))
 	}
+	if !strings.Contains(err.Error(), "order of template vm on denied refused") {
+		t.Errorf("denied does not name the template: %v", err)
+	}
 }
 
 func TestOrderWaitAndOrders(t *testing.T) {
@@ -291,7 +401,7 @@ func TestOrderWaitAndOrders(t *testing.T) {
 		t.Errorf("templates vm lacks the owner values:\n%s", out.String())
 	}
 	err = runTemplates(&bytes.Buffer{}, []string{"nope"})
-	if err == nil || !strings.Contains(err.Error(), `no template "nope"`) || exitCode(err) != exitCodeNotFound {
+	if err == nil || !strings.Contains(err.Error(), `you cannot order template "nope"`) || exitCode(err) != exitCodeNotFound {
 		t.Errorf("unknown template: %v (exit %d)", err, exitCode(err))
 	}
 }

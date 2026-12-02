@@ -357,6 +357,10 @@ func orNoneText(v []string, none string) string {
 	return strings.Join(v, ", ")
 }
 
+// warnOut is where warnings go (stderr; tests swap it). Never stdout: -o
+// json output must stay parseable.
+var warnOut io.Writer = os.Stderr
+
 func warnf(msg string) {
-	_, _ = fmt.Fprintln(os.Stderr, "warning: "+msg)
+	_, _ = fmt.Fprintln(warnOut, "warning: "+msg)
 }
