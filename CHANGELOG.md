@@ -1,3 +1,10 @@
+# [0.33.0](https://github.com/stuttgart-things/claims/compare/v0.32.1...v0.33.0) (2026-12-02)
+
+
+### Features
+
+* **order:** templates and order from the order service's catalog, exit-code contract test ([#142](https://github.com/stuttgart-things/claims/issues/142)) ([#146](https://github.com/stuttgart-things/claims/issues/146)) ([2277150](https://github.com/stuttgart-things/claims/commit/2277150456a7170023603ff638a17d68da75e825)), closes [#141](https://github.com/stuttgart-things/claims/issues/141) [#5117](https://github.com/stuttgart-things/claims/issues/5117) [#5067](https://github.com/stuttgart-things/claims/issues/5067)
+
 ## [0.32.1](https://github.com/stuttgart-things/claims/compare/v0.32.0...v0.32.1) (2026-11-25)
 
 
