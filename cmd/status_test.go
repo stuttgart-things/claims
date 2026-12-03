@@ -310,7 +310,7 @@ func TestStatusTieBreak(t *testing.T) {
 				}
 				if c.picked == "" {
 					// --watch prints the phase lines it saw; -o json nothing.
-					if out.Len() != 0 && !(c.watch && output == "table") {
+					if out.Len() != 0 && (!c.watch || output != "table") {
 						t.Errorf("stdout: %q", out.String())
 					}
 					return
