@@ -1,3 +1,10 @@
+# [0.34.0](https://github.com/stuttgart-things/claims/compare/v0.33.0...v0.34.0) (2026-12-03)
+
+
+### Features
+
+* **status:** claims status - order overview and one order by ID or name ([#150](https://github.com/stuttgart-things/claims/issues/150)) ([1882ce4](https://github.com/stuttgart-things/claims/commit/1882ce495b278ff6dc52b0f2618c9dd6215d9127)), closes [#5117](https://github.com/stuttgart-things/claims/issues/5117) [#112](https://github.com/stuttgart-things/claims/issues/112)
+
 # [0.33.0](https://github.com/stuttgart-things/claims/compare/v0.32.1...v0.33.0) (2026-12-02)
 
 
