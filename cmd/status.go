@@ -1,0 +1,156 @@
+package cmd
+
+// claims status: where an order stands, read from machinery-order-service
+// (claims#112). The CLI asks the service; it does not poll pull requests or
+// clusters itself.
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/stuttgart-things/claims/internal/orders"
+	"github.com/stuttgart-things/claims/internal/templates"
+)
+
+var (
+	statusAll   bool
+	statusWatch bool
+)
+
+var statusCmd = &cobra.Command{
+	Use:     "status [order-id|name]",
+	GroupID: groupClaims,
+	Short:   "Where do my orders stand? An overview, or one order by ID or name",
+	Long: `Shows where orders stand, as machinery-order-service sees them: pull
+request, merge, Flux, the object it built and whether it is ready.
+
+Without an argument: your own orders, as claims orders list shows them;
+--all lists every order you may see (yours, your teams', dismissed ones).
+
+With an order ID (ord-...): that order. With a name: the order whose name
+parameter or object (XR) name is that name, among every order you may see
+(yours and your teams'); a VM's object is named <name>-vm, so both work.
+When several orders match (a VM and a bucket of the same name, or the same
+name ordered again after a teardown), claims lists them with exit 2: pick
+one by ID. No match is exit 4.
+
+--watch follows the order like claims orders watch and shows it at the end.
+
+Exit codes: 0 the order was read (whatever its phase); 1 error, and with
+--watch Failed, Cancelled, Dismissed or a timeout; 2 invalid flag or an
+ambiguous name; 3 denied (401/403); 4 not found.
+
+Claims opened with claims render --create-pr are pull requests, not orders
+of the service, and do not show here.`,
+	Example: `  claims status
+  claims status --all
+  claims status ord-0123456789ab
+  claims status demo --watch
+  claims status demo -o json`,
+	Args: cobra.MaximumNArgs(1),
+	Run: func(cmd *cobra.Command, args []string) {
+		exitOn(runStatus(os.Stdout, args))
+	},
+}
+
+func runStatus(out io.Writer, args []string) error {
+	if err := checkOutput(); err != nil {
+		return err
+	}
+	if len(args) == 0 && statusWatch {
+		return usagef("--watch needs an order: claims status <order-id|name> --watch")
+	}
+	if len(args) == 1 && statusAll {
+		return usagef("--all is for the overview (claims status --all); a name is looked up among every order you may see anyway")
+	}
+	svc, err := resolveOrderService()
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		list, err := svc.client.List(orders.ListOptions{Mine: !statusAll, All: statusAll})
+		if err != nil {
+			return err
+		}
+		return writeOrderList(out, list)
+	}
+	id, err := findOrder(svc.client, args[0])
+	if err != nil {
+		return err
+	}
+	if statusWatch {
+		o, err := watchOrder(out, svc.client, id, "", orderWaitTimeout, watchInterval, outputFlag != "json")
+		if err != nil {
+			return err
+		}
+		if outputFlag == "json" {
+			return writeRaw(out, o.Raw)
+		}
+		_, _ = fmt.Fprintln(out)
+		printOrder(out, o)
+		return nil
+	}
+	o, err := svc.client.Get(id)
+	if err != nil {
+		return err
+	}
+	if outputFlag == "json" {
+		return writeRaw(out, o.Raw)
+	}
+	printOrder(out, o)
+	return nil
+}
+
+// findOrder turns arg into an order ID: an ID (ord-...) as it is, a name by
+// searching every order the caller may see. The service decides what that
+// is (machinery-order-service MaySee: the caller's own orders, those whose
+// owner is the caller or one of the caller's groups, all for admins);
+// all=true keeps the Dismissed ones in the list as well.
+func findOrder(c *orders.Client, arg string) (string, error) {
+	if strings.HasPrefix(arg, "ord-") {
+		return arg, nil
+	}
+	list, err := c.List(orders.ListOptions{All: true})
+	if err != nil {
+		return "", err
+	}
+	var hits []*orders.Order
+	for _, o := range list {
+		if o.Name() == arg || o.XRName() == arg {
+			hits = append(hits, o)
+		}
+	}
+	switch len(hits) {
+	case 0:
+		return "", &templates.APIError{Status: 404, Message: fmt.Sprintf("no order named %q among the orders you may see (by name parameter or object name; an order ID starts with ord-; list them: claims status --all)", arg)}
+	case 1:
+		return hits[0].ID(), nil
+	}
+	var b strings.Builder
+	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "ID\tTEMPLATE\tKIND\tCLUSTER\tPHASE\tAGE")
+	for _, o := range hits {
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", o.ID(), o.Spec.Template, firstNonEmpty(o.XRKind(), "-"),
+			o.Spec.Placement.ManagementCluster, o.Phase(), age(o.Metadata.CreationTimestamp))
+	}
+	_ = tw.Flush()
+	return "", usagef("%d orders match %q; pick one by ID (claims status <id>):\n%s", len(hits), arg, strings.TrimRight(b.String(), "\n"))
+}
+
+func init() {
+	addOrderServiceFlags(statusCmd)
+	addOutputFlag(statusCmd)
+	f := statusCmd.Flags()
+	f.BoolVar(&orderNonInter, "non-interactive", false, "Never ask (claims status never asks; accepted for scripts)")
+	f.BoolVar(&statusAll, "all", false, "Overview of every order you may see, not only yours")
+	f.BoolVarP(&statusWatch, "watch", "w", false, "Follow the order until Ready (or Failed, Cancelled, Dismissed, Deleted)")
+	f.DurationVar(&orderWaitTimeout, "timeout", 60*time.Minute, "How long --watch waits")
+	f.DurationVar(&watchInterval, "interval", 10*time.Second, "Poll interval of --watch")
+	rootCmd.AddCommand(statusCmd)
+}

@@ -40,6 +40,7 @@ go build -o claims .
 |---------|-------------|
 | `claims templates` | List the templates you can order (the order service's catalog, with their management clusters), or one template's parameters as your role sees them |
 | `claims order` | **The way to order:** through machinery-order-service, no git token, the service opens the PR |
+| `claims status` | Where do my orders stand: an overview of yours, or one order by ID or name (`--watch` follows it) |
 | `claims orders` | Follow orders: `list`, `get`, `watch`, `cancel`, `teardown` |
 | `claims clusters` | List the management clusters orders can go to |
 | `claims render` | Render claim templates, save locally or via Git PR (`--create-pr`: platform / emergency path, orders go through `claims order`) |
@@ -87,11 +88,37 @@ claims templates native-vm-labul-proxmox           # its parameters as your role
 claims clusters                                    # where can it go?
 claims order native-vm-labul-proxmox --cluster machinery-labul \
   -p name=demo -p size=small --reason "test VM"    # -> order ID, phase Ordered
-claims orders watch ord-0123456789ab               # PROpen (waits for a merge) ... Ready; a line per phase and per new message
+claims status demo --watch                         # PROpen (waits for a merge) ... Ready; a line per phase and per new message
+claims status                                      # where do my orders stand?
 claims orders list                                 # yours and your teams'
 claims orders cancel ord-0123456789ab              # before the merge
 claims orders teardown ord-0123456789ab --reason "test done" --wait   # after the merge: delete-claim PR ... Deleted
 ```
+
+`claims status` is the entry point to follow orders: order, then
+`claims status <name> --watch`, then `claims orders teardown` when done.
+
+- `claims status`: your own orders (the table of `claims orders list`);
+  `--all` lists every order you may see, yours and your teams'.
+- `claims status <order-id>` (`ord-...`): that order, as `claims orders get`
+  shows it.
+- `claims status <name>`: the order whose `name` parameter or object (XR)
+  name is `<name>` (a VM's object is `<name>-vm`), searched among every order
+  you may see. Several matches (a VM and a bucket of the same name) are
+  listed with ID, template, kind and cluster, exit 2; none is exit 4.
+- The detail shows the pull request, `Merged: <sha>`, `Flux: <revision>`,
+  `XR: <kind>/<name>` and `Live: ready|not ready – <message>` as far as
+  the service knows them.
+- `--watch` follows the order like `claims orders watch` (`--timeout`,
+  `--interval`) and shows it at the end; `-o json` prints the service's
+  object.
+
+Exit codes: 0 the order was read, whatever its phase; 1 error, and with
+`--watch` `Failed`, `Cancelled`, `Dismissed` or a timeout; 2 invalid flag or
+ambiguous name; 3 denied; 4 not found.
+
+Claims opened with `claims render --create-pr` are pull requests, not orders
+of the service: they have no order and do not show in `claims status`.
 
 `claims orders get` shows the address while the VM is still building as
 `<ip> (not ready yet: phase Building; ssh may be refused until Ready)`.
@@ -141,7 +168,7 @@ invalid flag, 3 denied (401/403, the server's reason is shown), 4 not found.
 For scripts, `claims order … --wait --non-interactive -o json` keeps this
 contract (`cmd/order_contract_test.go`): exit 0 only when the order is
 `Ready` (stdout: the order as JSON; without `--wait`: once accepted); 3 only
-for 401/403; `Failed`, `Cancelled`, `--timeout`, a dropped connection, 5xx
+for 401/403; `Failed`, `Cancelled`, `Dismissed`, `--timeout`, a dropped connection, 5xx
 and 409 (e.g. a cordoned cluster) are 1, a 404 is 4, and stdout stays empty.
 The order is not cancelled when claims gives up or is interrupted: follow it
 with `claims orders watch`. Reading the catalog before the order never

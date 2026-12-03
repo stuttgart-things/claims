@@ -40,7 +40,8 @@ type CreateRequest struct {
 }
 
 // Final phases: nothing more happens to the order without someone acting.
-var Final = []string{"Ready", "Failed", "Cancelled", "Deleted"}
+// Dismissed is a Failed or Cancelled order someone closed.
+var Final = []string{"Ready", "Failed", "Cancelled", "Deleted", "Dismissed"}
 
 // IsFinal reports whether phase is one of Final.
 func IsFinal(phase string) bool {
@@ -61,9 +62,12 @@ type Order struct {
 		ResourceVersion   string    `json:"resourceVersion,omitempty"`
 	} `json:"metadata"`
 	Spec struct {
-		Template    string `json:"template"`
-		RequestedBy string `json:"requestedBy,omitempty"`
-		Reason      string `json:"reason,omitempty"`
+		Template string `json:"template"`
+		// Parameters as the orderer gave them; kept raw so that an odd
+		// value never stops the order from decoding (see Name).
+		Parameters  json.RawMessage `json:"parameters,omitempty"`
+		RequestedBy string          `json:"requestedBy,omitempty"`
+		Reason      string          `json:"reason,omitempty"`
 		Placement   struct {
 			ManagementCluster string `json:"managementCluster"`
 		} `json:"placement"`
@@ -89,7 +93,20 @@ type Order struct {
 				URL    string `json:"url"`
 				State  string `json:"state"`
 			} `json:"pullRequest,omitempty"`
+			// MergeSHA is the commit on the base branch that brought the
+			// order in.
+			MergeSHA string `json:"mergeSHA,omitempty"`
 		} `json:"delivery,omitempty"`
+		// XRRef is the object the order built.
+		XRRef *struct {
+			Kind      string `json:"kind"`
+			Name      string `json:"name"`
+			Namespace string `json:"namespace,omitempty"`
+		} `json:"xrRef,omitempty"`
+		// Flux is whether Flux on the management cluster applied the merge.
+		Flux *struct {
+			LastAppliedRevision string `json:"lastAppliedRevision,omitempty"`
+		} `json:"flux,omitempty"`
 		Teardown *struct {
 			Attempt  int    `json:"attempt"`
 			Outcome  string `json:"outcome,omitempty"`
@@ -164,6 +181,41 @@ func (o *Order) TeardownOutcome() string {
 // yet, so Ready is not where the order stops.
 func (o *Order) TearingDown() bool {
 	return o.Spec.Teardown != nil && o.TeardownOutcome() == ""
+}
+
+// Name is the order's name parameter (spec.parameters.name), "" if none.
+func (o *Order) Name() string {
+	var p map[string]any
+	if len(o.Spec.Parameters) == 0 || json.Unmarshal(o.Spec.Parameters, &p) != nil {
+		return ""
+	}
+	name, _ := p["name"].(string)
+	return name
+}
+
+// XRKind and XRName are the built object's kind and name, "" before the
+// service knows them.
+func (o *Order) XRKind() string {
+	if r := o.Status.XRRef; r != nil {
+		return r.Kind
+	}
+	return ""
+}
+
+// XRName: see XRKind.
+func (o *Order) XRName() string {
+	if r := o.Status.XRRef; r != nil {
+		return r.Name
+	}
+	return ""
+}
+
+// MergeSHA is the merge commit, "" before the merge.
+func (o *Order) MergeSHA() string {
+	if d := o.Status.Delivery; d != nil {
+		return d.MergeSHA
+	}
+	return ""
 }
 
 // Address is what machinery reports for the live resource (a VM's IP).
@@ -278,7 +330,10 @@ func (c *Client) Create(req CreateRequest) (*Order, error) {
 
 // ListOptions narrow a list.
 type ListOptions struct {
-	Mine    bool
+	Mine bool
+	// All lists Dismissed orders as well; the service lists only what the
+	// caller may see either way.
+	All     bool
 	Phase   string
 	Cluster string
 }
@@ -288,6 +343,9 @@ func (c *Client) List(opt ListOptions) ([]*Order, error) {
 	q := url.Values{}
 	if opt.Mine {
 		q.Set("mine", "true")
+	}
+	if opt.All {
+		q.Set("all", "true")
 	}
 	if opt.Phase != "" {
 		q.Set("phase", opt.Phase)
