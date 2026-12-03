@@ -34,6 +34,12 @@ type fakeOrderService struct {
 	postID        string // the ID a created order gets (default ord-1)
 	postStatus    int    // non-zero: POST /orders answers this status
 	postBody      map[string]any
+
+	// claims status (status_test.go): GET /orders answers listItems and
+	// records its queries; GET /orders/{id} answers a listItem by its ID.
+	listItems   []map[string]any
+	listQueries []string
+	listStatus  int // non-zero: GET /orders answers this status
 }
 
 // vmCatalog is the vm template as the order service's catalog serves it:
@@ -233,10 +239,31 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 			"status":   map[string]any{"phase": "Building", "live": map[string]any{"found": true, "address": "192.0.2.12"}},
 		})
 	})
+	mux.HandleFunc("GET /api/v1/orders", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.listQueries = append(f.listQueries, r.URL.RawQuery)
+		items, status := f.listItems, f.listStatus
+		f.mu.Unlock()
+		if status != 0 {
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "list says " + http.StatusText(status)})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "OrderList", "items": items})
+	})
 	mux.HandleFunc("GET /api/v1/orders/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if id := r.PathValue("id"); strings.HasPrefix(id, "c-") {
 			contractOrder(w, id)
 			return
+		}
+		f.mu.Lock()
+		items := f.listItems
+		f.mu.Unlock()
+		for _, it := range items {
+			if it["metadata"].(map[string]any)["name"] == r.PathValue("id") {
+				_ = json.NewEncoder(w).Encode(it)
+				return
+			}
 		}
 		if r.PathValue("id") != "ord-1" {
 			w.WriteHeader(404)
@@ -258,7 +285,7 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 
 // contractOrder answers a read of a contract order c-<case>.
 func contractOrder(w http.ResponseWriter, id string) {
-	phase := map[string]string{"c-ready": "Ready", "c-failed": "Failed", "c-cancelled": "Cancelled", "c-stuck": "PROpen"}[id]
+	phase := map[string]string{"c-ready": "Ready", "c-failed": "Failed", "c-cancelled": "Cancelled", "c-dismissed": "Dismissed", "c-stuck": "PROpen"}[id]
 	switch id {
 	case "c-drop": // the connection breaks off
 		if hj, ok := w.(http.Hijacker); ok {
@@ -303,6 +330,7 @@ func setupOrderTest(t *testing.T) *fakeOrderService {
 		orderWait, orderNonInter, outputFlag = false, true, "table"
 		orderWaitTimeout, watchInterval, watchUntil = time.Minute, time.Millisecond, ""
 		teardownReason, teardownAutoMerge, teardownWait, teardownTimeout = "", false, false, time.Minute
+		statusAll, statusWatch = false, false
 		ordersURLFlag, orderAPIURLFlag = "", ""
 		catalogTimeout = 15 * time.Second
 		warnOut = io.Discard

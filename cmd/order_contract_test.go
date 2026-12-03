@@ -33,6 +33,7 @@ func TestOrderContract(t *testing.T) {
 		"no --wait: accepted":       {postID: "c-stuck", exit: 0, stdout: true},
 		"Failed":                    {postID: "c-failed", wait: true, exit: exitCodeError},
 		"Cancelled":                 {postID: "c-cancelled", wait: true, exit: exitCodeError},
+		"Dismissed":                 {postID: "c-dismissed", wait: true, exit: exitCodeError},
 		"timeout":                   {postID: "c-stuck", wait: true, exit: exitCodeError},
 		"connection drop":           {postID: "c-drop", wait: true, exit: exitCodeError},
 		"5xx while waiting":         {postID: "c-503", wait: true, exit: exitCodeError},

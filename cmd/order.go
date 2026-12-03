@@ -772,7 +772,8 @@ show one, watch it until it is Ready (or fails), cancel it before the merge,
 tear it down after the merge.
 
 Phases: Ordered, PROpen (pull request open, waits for a merge), Merged,
-Applied, Building, Ready; or Cancelled, Failed. A teardown goes on with
+Applied, Building, Ready; or Cancelled, Failed (Dismissed once someone
+closed it). A teardown goes on with
 TeardownPROpen (delete-claim pull request open), TearingDown (merged, the
 fleet repo deletes the object) and Deleted.`,
 	Example: `  claims orders list
@@ -804,6 +805,12 @@ func runOrdersList(out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	return writeOrderList(out, list)
+}
+
+// writeOrderList prints list as the table of claims orders list, or with
+// -o json as the service's objects.
+func writeOrderList(out io.Writer, list []*orders.Order) error {
 	if outputFlag == "json" {
 		raws := make([]json.RawMessage, 0, len(list))
 		for _, o := range list {
@@ -854,10 +861,11 @@ func runOrdersGet(out io.Writer, id string) error {
 
 var ordersWatchCmd = &cobra.Command{
 	Use:   "watch <id>",
-	Short: "Print the order's phase changes until it is Ready, Failed, Cancelled or Deleted",
+	Short: "Print the order's phase changes until it is Ready, Failed, Cancelled, Dismissed or Deleted",
 	Long: `Polls the order and prints each phase change. Ends at a final phase
-(Ready, Failed, Cancelled, Deleted), at --until, or after --timeout. Exit
-code 1 when it ends Failed or Cancelled, or times out.
+(Ready, Failed, Cancelled, Dismissed, Deleted), at --until, or after
+--timeout. Exit code 1 when it ends Failed, Cancelled or Dismissed, or times
+out.
 
 PROpen waits for someone to merge the pull request. While a teardown runs,
 Ready is not final: the watch goes on until Deleted, and fails when the
@@ -929,7 +937,7 @@ func watchOrder(out io.Writer, c *orders.Client, id, until string, timeout, inte
 		switch outcome := o.TeardownOutcome(); {
 		case until != "" && o.Phase() == until:
 			return o, nil
-		case o.Phase() == "Failed" || o.Phase() == "Cancelled":
+		case o.Phase() == "Failed" || o.Phase() == "Cancelled" || o.Phase() == "Dismissed":
 			return o, fmt.Errorf("order %s ended %s: %s", id, o.Phase(), o.Status.Message)
 		case sawTeardown && (outcome == "Withdrawn" || outcome == "Failed"):
 			return o, fmt.Errorf("teardown of order %s %s: %s", id, strings.ToLower(outcome), teardownWhy(o))
@@ -1072,6 +1080,26 @@ func addressRow(o *orders.Order) string {
 	return a + " (not ready yet: phase " + o.Phase() + "; ssh may be refused until Ready)"
 }
 
+// liveRow is the live object as machinery sees it, "" when the service has
+// not looked yet.
+func liveRow(o *orders.Order) string {
+	l := o.Status.Live
+	if l == nil {
+		return ""
+	}
+	s := "not ready"
+	switch {
+	case !l.Found:
+		s = "not found"
+	case l.Ready:
+		s = "ready"
+	}
+	if l.StatusMessage != "" {
+		s += " – " + l.StatusMessage
+	}
+	return s
+}
+
 // output helpers
 
 func printOrderLine(out io.Writer, o *orders.Order) {
@@ -1103,6 +1131,18 @@ func printOrder(out io.Writer, o *orders.Order) {
 		row("Auto-merge", "yes, rule "+am.Rule)
 	}
 	row("Pull request", o.PRURL())
+	row("Merged", shortSHA(o.MergeSHA()))
+	if f := o.Status.Flux; f != nil {
+		row("Flux", f.LastAppliedRevision)
+	}
+	if r := o.Status.XRRef; r != nil && r.Name != "" {
+		xr := r.Kind + "/" + r.Name
+		if r.Namespace != "" {
+			xr += " (namespace " + r.Namespace + ")"
+		}
+		row("XR", xr)
+	}
+	row("Live", liveRow(o))
 	if t := o.Spec.Teardown; t != nil {
 		td := "requested by " + firstNonEmpty(t.RequestedBy, "n/a")
 		if t.AutoMerge != nil {
