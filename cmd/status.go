@@ -45,9 +45,13 @@ is exit 4.
 
 --watch follows the order like claims orders watch and shows it at the end.
 
-Exit codes: 0 the order was read (whatever its phase); 1 error, and with
---watch Failed, Cancelled, Dismissed or a timeout; 2 invalid flag or an
-ambiguous name; 3 denied (401/403); 4 not found.
+Exit codes (a name behaves like a lookup by ID):
+  0  order read, any phase (without --watch)
+  1  error (5xx, connection); with --watch: the order ends Dismissed,
+     Failed or Cancelled, or the timeout
+  2  bad flag, or several matching orders (with and without --watch)
+  3  401/403 (with and without --watch)
+  4  no matching order (with and without --watch)
 
 Claims opened with claims render --create-pr are pull requests, not orders
 of the service, and do not show here.`,

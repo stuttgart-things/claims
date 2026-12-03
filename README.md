@@ -121,9 +121,15 @@ claims orders teardown ord-0123456789ab --reason "test done" --wait   # after th
   `--interval`) and shows it at the end; `-o json` prints the service's
   object.
 
-Exit codes: 0 the order was read, whatever its phase; 1 error, and with
-`--watch` `Failed`, `Cancelled`, `Dismissed` or a timeout; 2 invalid flag or
-ambiguous name; 3 denied; 4 not found.
+Exit codes of `claims status` (a name behaves like a lookup by ID):
+
+| Code | When |
+|---|---|
+| 0 | order read, any phase (without `--watch`) |
+| 1 | error (5xx, connection); with `--watch`: the order ends `Dismissed`, `Failed` or `Cancelled`, or the timeout |
+| 2 | bad flag, or several matching orders (with and without `--watch`) |
+| 3 | 401/403 (with and without `--watch`) |
+| 4 | no matching order (with and without `--watch`) |
 
 Claims opened with `claims render --create-pr` are pull requests, not orders
 of the service: they have no order and do not show in `claims status`.

@@ -273,9 +273,11 @@ func TestStatusTieBreak(t *testing.T) {
 		hint   string // on stderr
 	}
 	for name, c := range map[string]tc{
-		"Ready and PROpen: ambiguous":            {phases: []string{"Ready", "PROpen"}, exit: exitCodeUsage},
-		"one going, two Deleted":                 {phases: []string{"Deleted", "Building", "Deleted"}, picked: "ord-d1", hint: "2 more finished orders with this name"},
-		"one Deleted, one Ready":                 {phases: []string{"Deleted", "Ready"}, picked: "ord-d1", hint: "1 more finished order with this name"},
+		"Ready and PROpen: ambiguous": {phases: []string{"Ready", "PROpen"}, exit: exitCodeUsage},
+		"one going, two Deleted":      {phases: []string{"Deleted", "Building", "Deleted"}, picked: "ord-d1", hint: "2 more finished orders with this name"},
+		"one Deleted, one Ready":      {phases: []string{"Deleted", "Ready"}, picked: "ord-d1", hint: "1 more finished order with this name"},
+		// A name behaves like a lookup by ID: reading a Dismissed order is
+		// exit 0, only --watch judges its phase.
 		"only one, Dismissed":                    {phases: []string{"Dismissed"}, picked: "ord-d0"},
 		"only one, Dismissed, --watch":           {phases: []string{"Dismissed"}, watch: true, exit: exitCodeError},
 		"two Deleted: ambiguous":                 {phases: []string{"Deleted", "Deleted"}, exit: exitCodeUsage},
