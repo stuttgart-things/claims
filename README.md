@@ -100,15 +100,23 @@ claims orders teardown ord-0123456789ab --reason "test done" --wait   # after th
 
 - `claims status`: your own orders (the table of `claims orders list`);
   `--all` lists every order you may see, yours and your teams'.
-- `claims status <order-id>` (`ord-...`): that order, as `claims orders get`
-  shows it.
+- `claims status <order-id>`: an argument starting with `ord-` is always an
+  order ID; that order, as `claims orders get` shows it.
 - `claims status <name>`: the order whose `name` parameter or object (XR)
   name is `<name>` (a VM's object is `<name>-vm`), searched among every order
-  you may see. Several matches (a VM and a bucket of the same name) are
-  listed with ID, template, kind and cluster, exit 2; none is exit 4.
+  you may see. When several orders match and exactly one of them is not
+  finished (finished: `Deleted`, `Cancelled`, `Dismissed`, `Failed`; `Ready`
+  is not, its object exists), that one is shown: the same name ordered again
+  after a teardown finds the new order. stderr then says
+  `<n> more finished orders with this name; give the ID for a specific one
+  (claims status ord-…)`; stdout and `-o json` hold only the chosen order.
+  Otherwise several matches (a VM and a bucket of the same name, or only
+  finished orders) are listed with ID, template, kind, cluster, phase and
+  age, exit 2; no match is exit 4. The exit code of a chosen order is that
+  of reading it by ID.
 - The detail shows the pull request, `Merged: <sha>`, `Flux: <revision>`,
-  `XR: <kind>/<name>` and `Live: ready|not ready – <message>` as far as
-  the service knows them.
+  `XR: <kind>/<name>` and `Live: ready|not ready|not found – <message>` as
+  far as the service knows them.
 - `--watch` follows the order like `claims orders watch` (`--timeout`,
   `--interval`) and shows it at the end; `-o json` prints the service's
   object.

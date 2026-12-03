@@ -1088,11 +1088,11 @@ func liveRow(o *orders.Order) string {
 		return ""
 	}
 	s := "not ready"
-	if l.Ready {
+	switch {
+	case !l.Found:
+		s = "not found"
+	case l.Ready:
 		s = "ready"
-	}
-	if !l.Found {
-		s += " (not found)"
 	}
 	if l.StatusMessage != "" {
 		s += " – " + l.StatusMessage

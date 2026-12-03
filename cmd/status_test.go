@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -189,9 +191,11 @@ func TestStatusWatch(t *testing.T) {
 	}
 }
 
-// -o json prints the service's object as it sent it (indented), not the
-// part claims decodes: fields claims does not know stay, nothing is added,
-// and every command prints the same bytes for the same order.
+// -o json prints the service's body for the order, not the part claims
+// decodes: writeRaw re-indents it (and sorts its keys), so what is pinned is
+// json.Indent of the body as the fake sends it (json.Marshal, sorted keys):
+// fields claims does not know stay, values keep their form, nothing is
+// added, and every command prints the same bytes for the same order.
 func TestStatusJSONIsTheServiceBody(t *testing.T) {
 	f := setupStatusTest(t)
 	outputFlag = "json"
@@ -255,4 +259,111 @@ func firstOfList(b *bytes.Buffer, run func(*bytes.Buffer) error) error {
 	b.Write(item.Bytes())
 	b.WriteString("\n")
 	return nil
+}
+
+// Several orders with one name: the only one not finished (Deleted,
+// Cancelled, Dismissed, Failed) wins; else one match is taken as it is;
+// else exit 2 with the list.
+func TestStatusTieBreak(t *testing.T) {
+	type tc struct {
+		phases []string // phases of the orders named delta: ord-d0, ord-d1, ...
+		watch  bool
+		exit   int
+		picked string // the order shown ("" with exit 2)
+		hint   string // on stderr
+	}
+	for name, c := range map[string]tc{
+		"Ready and PROpen: ambiguous":            {phases: []string{"Ready", "PROpen"}, exit: exitCodeUsage},
+		"one going, two Deleted":                 {phases: []string{"Deleted", "Building", "Deleted"}, picked: "ord-d1", hint: "2 more finished orders with this name"},
+		"one Deleted, one Ready":                 {phases: []string{"Deleted", "Ready"}, picked: "ord-d1", hint: "1 more finished order with this name"},
+		"only one, Dismissed":                    {phases: []string{"Dismissed"}, picked: "ord-d0"},
+		"only one, Dismissed, --watch":           {phases: []string{"Dismissed"}, watch: true, exit: exitCodeError},
+		"two Deleted: ambiguous":                 {phases: []string{"Deleted", "Deleted"}, exit: exitCodeUsage},
+		"Failed and Cancelled, none going: list": {phases: []string{"Failed", "Cancelled"}, exit: exitCodeUsage},
+	} {
+		for _, output := range []string{"table", "json"} {
+			t.Run(name+"/"+output, func(t *testing.T) {
+				f := setupStatusTest(t)
+				f.listItems = nil
+				for i, ph := range c.phases {
+					f.listItems = append(f.listItems, statusOrder(fmt.Sprintf("ord-d%d", i), "vm", "delta", "NativeVM", "delta-vm", ph))
+				}
+				var warn, out bytes.Buffer
+				warnOut, outputFlag, statusWatch = &warn, output, c.watch
+				err := runStatus(&out, []string{"delta"})
+				if got := exitOf(err); got != c.exit {
+					t.Fatalf("exit %d, want %d (err %v)", got, c.exit, err)
+				}
+				if c.exit == exitCodeUsage {
+					for i := range c.phases {
+						if !strings.Contains(err.Error(), fmt.Sprintf("ord-d%d", i)) {
+							t.Errorf("list misses ord-d%d:\n%s", i, err)
+						}
+					}
+					for _, want := range []string{"PHASE", c.phases[0]} {
+						if !strings.Contains(err.Error(), want) {
+							t.Errorf("list misses %q:\n%s", want, err)
+						}
+					}
+				}
+				if c.picked == "" {
+					// --watch prints the phase lines it saw; -o json nothing.
+					if out.Len() != 0 && !(c.watch && output == "table") {
+						t.Errorf("stdout: %q", out.String())
+					}
+					return
+				}
+				if c.hint == "" && warn.Len() != 0 || !strings.Contains(warn.String(), c.hint) {
+					t.Errorf("stderr %q, want %q", warn.String(), c.hint)
+				}
+				if c.hint != "" && !strings.Contains(warn.String(), "claims status ord-") {
+					t.Errorf("stderr does not say how to pick one: %q", warn.String())
+				}
+				if output == "json" {
+					var o map[string]any
+					if err := json.Unmarshal(out.Bytes(), &o); err != nil || o["metadata"].(map[string]any)["name"] != c.picked {
+						t.Errorf("stdout is not just %s: %v\n%s", c.picked, err, out.String())
+					}
+					return
+				}
+				if !strings.Contains(out.String(), c.picked) || strings.Count(out.String(), "Order:") != 1 {
+					t.Errorf("stdout, want only %s:\n%s", c.picked, out.String())
+				}
+				for i := range c.phases {
+					if id := fmt.Sprintf("ord-d%d", i); id != c.picked && strings.Contains(out.String(), id) {
+						t.Errorf("stdout shows %s too:\n%s", id, out.String())
+					}
+				}
+			})
+		}
+	}
+}
+
+// A 5xx of the list during a name search is exit 1, stdout empty.
+func TestStatusSearch5xx(t *testing.T) {
+	for _, output := range []string{"table", "json"} {
+		f := setupStatusTest(t)
+		f.listStatus = 503
+		outputFlag = output
+		var out bytes.Buffer
+		err := runStatus(&out, []string{"alpha"})
+		if got := exitOf(err); got != exitCodeError {
+			t.Errorf("%s: exit %d, want %d (err %v)", output, got, exitCodeError, err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("%s: stdout %q", output, out.String())
+		}
+	}
+}
+
+func TestStatusLiveNotFound(t *testing.T) {
+	f := setupStatusTest(t)
+	f.listItems[0]["status"].(map[string]any)["live"] = map[string]any{"found": false, "ready": false}
+	var out bytes.Buffer
+	if err := runStatus(&out, []string{"ord-alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^Live:\s+not found$`).MatchString(out.String()) {
+		t.Errorf("Live, want just \"not found\":\n%s", out.String())
+	}
 }

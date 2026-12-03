@@ -33,12 +33,15 @@ request, merge, Flux, the object it built and whether it is ready.
 Without an argument: your own orders, as claims orders list shows them;
 --all lists every order you may see (yours, your teams', dismissed ones).
 
-With an order ID (ord-...): that order. With a name: the order whose name
-parameter or object (XR) name is that name, among every order you may see
-(yours and your teams'); a VM's object is named <name>-vm, so both work.
-When several orders match (a VM and a bucket of the same name, or the same
-name ordered again after a teardown), claims lists them with exit 2: pick
-one by ID. No match is exit 4.
+An argument starting with ord- is always an order ID: that order. Any
+other argument is a name: the order whose name parameter or object (XR)
+name is that name, among every order you may see (yours and your teams');
+a VM's object is named <name>-vm, so both work. When several orders match
+and exactly one of them is not finished (finished: Deleted, Cancelled,
+Dismissed, Failed; Ready is not), claims takes that one and says on stderr
+how many finished ones it left out. Otherwise several matches (a VM and a
+bucket of the same name) are listed with exit 2: pick one by ID. No match
+is exit 4.
 
 --watch follows the order like claims orders watch and shows it at the end.
 
@@ -126,10 +129,28 @@ func findOrder(c *orders.Client, arg string) (string, error) {
 			hits = append(hits, o)
 		}
 	}
-	switch len(hits) {
-	case 0:
+	if len(hits) == 0 {
 		return "", &templates.APIError{Status: 404, Message: fmt.Sprintf("no order named %q among the orders you may see (by name parameter or object name; an order ID starts with ord-; list them: claims status --all)", arg)}
-	case 1:
+	}
+	// The same name ordered again after a teardown: the one order still
+	// going wins over the finished ones.
+	var open []*orders.Order
+	for _, o := range hits {
+		if !finished(o.Phase()) {
+			open = append(open, o)
+		}
+	}
+	if len(open) == 1 {
+		if n := len(hits) - 1; n > 0 {
+			noun := "orders"
+			if n == 1 {
+				noun = "order"
+			}
+			_, _ = fmt.Fprintf(warnOut, "%d more finished %s with this name; give the ID for a specific one (claims status ord-…)\n", n, noun)
+		}
+		return open[0].ID(), nil
+	}
+	if len(hits) == 1 {
 		return hits[0].ID(), nil
 	}
 	var b strings.Builder
@@ -141,6 +162,16 @@ func findOrder(c *orders.Client, arg string) (string, error) {
 	}
 	_ = tw.Flush()
 	return "", usagef("%d orders match %q; pick one by ID (claims status <id>):\n%s", len(hits), arg, strings.TrimRight(b.String(), "\n"))
+}
+
+// finished reports whether an order with this phase is over: nothing of it
+// is left or coming (Ready is not finished: its object exists).
+func finished(phase string) bool {
+	switch phase {
+	case "Deleted", "Cancelled", "Dismissed", "Failed":
+		return true
+	}
+	return false
 }
 
 func init() {
