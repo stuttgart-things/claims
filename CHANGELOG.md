@@ -1,3 +1,10 @@
+## [0.34.1](https://github.com/stuttgart-things/claims/compare/v0.34.0...v0.34.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **secret:** no plaintext temp file in claims encrypt; run-keyed hashes in diff ([#151](https://github.com/stuttgart-things/claims/issues/151)) ([48800c2](https://github.com/stuttgart-things/claims/commit/48800c23a5d1ef3ebbbd503732edb9078dc58552)), closes [#139](https://github.com/stuttgart-things/claims/issues/139) [#122](https://github.com/stuttgart-things/claims/issues/122) [crossplane-configurations#572](https://github.com/crossplane-configurations/issues/572) [crossplane-configurations#572](https://github.com/crossplane-configurations/issues/572)
+
 # [0.34.0](https://github.com/stuttgart-things/claims/compare/v0.33.0...v0.34.0) (2026-12-03)
 
 
