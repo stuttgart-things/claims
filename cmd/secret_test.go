@@ -409,6 +409,16 @@ func TestSecretSyncAndDiff(t *testing.T) {
 		t.Fatalf("json = %s (%v)", out.String(), err)
 	}
 	noLeak(t, "diff json", out.String())
+	// The JSON (what a CI job logs) carries run-keyed HMACs, never the plain
+	// sha256 prefix that view prints and that could be brute-forced offline.
+	for _, v := range []string{tvPassword, tvChanged, tvUser} {
+		if strings.Contains(out.String(), sops.ShortHash(v)) {
+			t.Fatalf("diff json carries a plain sha256 prefix:\n%s", out.String())
+		}
+	}
+	if k := rep.Paths[0].Keys; len(k) != 1 || k[0].GitHash == "" || k[0].GitHash != diffHash(tvPassword) || k[0].VaultHash != diffHash(tvChanged) {
+		t.Fatalf("json keys = %+v, want password with run-keyed hashes", k)
+	}
 	secretDiffFlags.output = ""
 
 	// vault-to-sops: a conflict writes nothing without --overwrite.

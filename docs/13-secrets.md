@@ -145,7 +145,7 @@ Auth (OIDC is planned, see the decision on claims#122):
 | `claims secret sops set <target> k=v k=@file k` | set keys (value, file, stdin/hidden prompt); `--generate --length --charset` creates values in SOPS (kept if present unless `--overwrite`); creates the file |
 | `claims secret sops unset <target> k…` | remove keys |
 | `claims secret sops rotate <target\|dir>…` | `sops updatekeys` + `sops rotate` (new data key), values checked unchanged |
-| `claims secret diff <target\|dir\|prefix/>` | hashes only; per path `=` / `~` / `+git` / `+vault`; exit **5** on drift; `-o json` |
+| `claims secret diff <target\|dir\|prefix/>` | no values; per path `=` / `~` / `+git` / `+vault`; exit **5** on drift; `-o json`. `-v`/JSON hashes are HMACs keyed per run (comparable within one run only, safe for CI logs) |
 | `claims secret sync vault-to-sops <…>` | migration: Vault entries (one or a tree) → SOPS files, plan first, conflicts stop, `--create-pr` |
 | `claims secret sync sops-to-vault <…>` | bootstrap only: SOPS files → Vault, conflicts need `--force` |
 | `claims doctor --lab/--secret` | sops ≥ 3.9, age key, rule + recovery recipient, can your key decrypt, Vault login/TTL/capabilities |
