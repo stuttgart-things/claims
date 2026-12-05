@@ -2,6 +2,10 @@ package cmd
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,7 +47,11 @@ var secretDiffCmd = &cobra.Command{
 	Short: "Compare SOPS files with their Vault entries (hashes only; exit 5 on drift)",
 	Long: `Compares the keys of a SOPS file with the Vault entry at the same path, or a
 whole tree (secrets/<lab>/<mount>/<prefix> against a recursive Vault listing).
-Values are compared by sha256 and never printed; -v adds the hash prefixes.
+Values are compared directly and never printed. -v (and -o json) add a short
+HMAC-SHA256 per differing key, keyed with a random key of this run: equal
+values show equal hashes within one run, but the hashes cannot be compared
+across runs or with sops view, and a value cannot be guessed from them --
+this output is meant for CI logs.
 
 Result per path:
   =       equal
@@ -68,7 +76,7 @@ func init() {
 	f := secretDiffCmd.Flags()
 	f.StringSliceVar(&secretDiffFlags.exclude, "exclude", nil, "Skip Vault paths matching these globs (mount/path; * ** ?), in addition to secrets/<lab>/.derived")
 	f.StringVarP(&secretDiffFlags.output, "output", "o", "", "Output format: '' (text) or json")
-	f.BoolVarP(&secretDiffFlags.verbose, "verbose", "v", false, "Show the sha256 prefixes of differing keys")
+	f.BoolVarP(&secretDiffFlags.verbose, "verbose", "v", false, "Show run-keyed HMAC prefixes of differing keys")
 	secretCmd.AddCommand(secretDiffCmd)
 }
 
@@ -82,10 +90,11 @@ const (
 )
 
 type keyDiff struct {
-	Key       string `json:"key"`
-	State     string `json:"state"` // changed, only-git, only-vault
-	GitHash   string `json:"gitSha256,omitempty"`
-	VaultHash string `json:"vaultSha256,omitempty"`
+	Key   string `json:"key"`
+	State string `json:"state"` // changed, only-git, only-vault
+	// HMAC-SHA256 prefixes keyed per run (diffHash), not plain sha256.
+	GitHash   string `json:"gitHash,omitempty"`
+	VaultHash string `json:"vaultHash,omitempty"`
 }
 
 type pathDiff struct {
@@ -112,6 +121,26 @@ func (r *diffReport) counts() map[string]int {
 	return c
 }
 
+// diffHashKey is generated once per run. diff output is meant for CI logs: a
+// plain sha256 of a value there could be reversed offline for any value with
+// little entropy (a short password, a PIN). An HMAC with a key that exists
+// only in this process keeps "same / different" visible within the run and
+// is worthless afterwards.
+var diffHashKey = func() []byte {
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		panic(fmt.Sprintf("claims secret diff: no randomness for the hash key: %v", err))
+	}
+	return k
+}()
+
+// diffHash is the printed, run-keyed hash of v.
+func diffHash(v string) string {
+	m := hmac.New(sha256.New, diffHashKey)
+	_, _ = m.Write([]byte(v))
+	return hex.EncodeToString(m.Sum(nil))[:sops.HashPrefixLen]
+}
+
 // compareValues lists the keys that differ (empty: equal).
 func compareValues(git, vlt map[string]string) []keyDiff {
 	var out []keyDiff
@@ -119,14 +148,14 @@ func compareValues(git, vlt map[string]string) []keyDiff {
 		vv, ok := vlt[k]
 		switch {
 		case !ok:
-			out = append(out, keyDiff{Key: k, State: "only-git", GitHash: sops.ShortHash(gv)})
+			out = append(out, keyDiff{Key: k, State: "only-git", GitHash: diffHash(gv)})
 		case vv != gv:
-			out = append(out, keyDiff{Key: k, State: "changed", GitHash: sops.ShortHash(gv), VaultHash: sops.ShortHash(vv)})
+			out = append(out, keyDiff{Key: k, State: "changed", GitHash: diffHash(gv), VaultHash: diffHash(vv)})
 		}
 	}
 	for k, vv := range vlt {
 		if _, ok := git[k]; !ok {
-			out = append(out, keyDiff{Key: k, State: "only-vault", VaultHash: sops.ShortHash(vv)})
+			out = append(out, keyDiff{Key: k, State: "only-vault", VaultHash: diffHash(vv)})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })

@@ -3,8 +3,18 @@
 # replace the placeholder recipients (claims#122, crossplane-configurations#572).
 #
 # One rule per lab: the lab's age recipient plus the offline recovery recipient
-# on every file. sops applies the FIRST matching rule, so keep these rules
-# above any broader rule (e.g. the existing secrets/.sops.yaml rules).
+# on every file. sops applies the first matching rule OF ONE FILE, so keep these
+# rules above any broader rule in this file.
+#
+# A second .sops.yaml further down is NOT merged with this one: sops uses the
+# .sops.yaml nearest to its CURRENT DIRECTORY. claims always runs sops in the
+# repository root, but someone running sops by hand inside secrets/ gets
+# secrets/.sops.yaml -- and today its rule (.*\.enc\.yaml$) matches every file,
+# so a file of this layout would be encrypted for the old shared recipient,
+# without the lab and recovery recipients, and without a warning. When adding
+# this file, narrow that rule to the flat bootstrap files
+# (path_regex: ^[^/]+\.enc\.yaml$), so sops fails there instead.
+#
 # claims reads this file, never guesses recipients, and stops when no rule
 # matches a target.
 creation_rules:
