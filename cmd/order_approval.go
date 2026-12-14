@@ -1,0 +1,266 @@
+package cmd
+
+// claims orders pending / approve / reject (claims#152): the approval of
+// an order in PROpen, decided by machinery-order-service (ADR 0007,
+// machinery-order-service#65). claims only passes the decision on; who
+// may approve, and whether the order still can be, is the service's
+// answer. Same scope as Backstage's approvals page (sthings-backstage#328).
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/charmbracelet/huh"
+	"github.com/spf13/cobra"
+
+	"github.com/stuttgart-things/claims/internal/orders"
+	"github.com/stuttgart-things/claims/internal/templates"
+)
+
+// maxDecisionText is the service's limit for a comment or reason.
+const maxDecisionText = 500
+
+var (
+	approveComment string
+	rejectReason   string
+)
+
+var ordersPendingCmd = &cobra.Command{
+	Use:   "pending",
+	Short: "List the orders you may approve now (PROpen, by the clusters' approval rules)",
+	Long: `Lists the orders waiting in PROpen that you may approve now: the
+service applies the approval rules of each order's management cluster
+(claims clusters) and leaves out your own orders where self-approval is
+not allowed.`,
+	Example: `  claims orders pending
+  claims orders pending -o json`,
+	Args: cobra.NoArgs,
+	Run: func(cmd *cobra.Command, args []string) {
+		exitOn(runOrdersPending(os.Stdout))
+	},
+}
+
+func runOrdersPending(out io.Writer) error {
+	if err := checkOutput(); err != nil {
+		return err
+	}
+	svc, err := resolveOrderService()
+	if err != nil {
+		return err
+	}
+	list, err := svc.client.List(orders.ListOptions{Approvable: true})
+	if err != nil {
+		return err
+	}
+	if outputFlag != "json" && len(list) == 0 {
+		_, _ = fmt.Fprintln(out, "Nothing to approve.")
+		return nil
+	}
+	if err := writeOrderList(out, list); err != nil {
+		return err
+	}
+	if outputFlag != "json" {
+		_, _ = fmt.Fprintln(out, "\nDecide: claims orders approve <id> [--comment ...] | claims orders reject <id> --reason ...")
+	}
+	return nil
+}
+
+var ordersApproveCmd = &cobra.Command{
+	Use:   "approve <id>",
+	Short: "Approve an order in PROpen: the service merges its pull request once its checks pass",
+	Long: `Approves an order waiting in PROpen. The service records you as the
+approver (from your token), comments on the pull request and merges it once
+its checks pass.
+
+Interactively the order is shown first and the approval is sent for the
+order as shown: if it changed in the meantime the service refuses (409).
+You cannot approve an order you may not (403): your own order where the
+cluster forbids self-approval, or no approval rule of the cluster names you.`,
+	Example: `  claims orders pending
+  claims orders approve ord-0123456789ab --comment "size ok"`,
+	Args: cobra.ExactArgs(1),
+	Run: func(cmd *cobra.Command, args []string) {
+		exitOn(runOrdersApprove(os.Stdout, args[0]))
+	},
+}
+
+func runOrdersApprove(out io.Writer, id string) error {
+	if err := checkOutput(); err != nil {
+		return err
+	}
+	comment := strings.TrimSpace(approveComment)
+	if len(comment) > maxDecisionText {
+		return usagef("--comment: at most %d characters", maxDecisionText)
+	}
+	svc, err := resolveOrderService()
+	if err != nil {
+		return err
+	}
+	req := orders.ApproveRequest{Comment: comment}
+	if interactiveMode() {
+		o, err := svc.client.Get(id)
+		if err != nil {
+			return decisionError("approve", id, err)
+		}
+		printOrder(out, o)
+		ok := false
+		if err := huh.NewConfirm().Title("Approve order " + id + "?").
+			Description("The service merges the pull request once its checks pass.").
+			Affirmative("Approve").Negative("Not now").Value(&ok).Run(); err != nil {
+			return err
+		}
+		if !ok {
+			return errAborted
+		}
+		req.ResourceVersion = o.Metadata.ResourceVersion
+	}
+	o, err := svc.client.Approve(id, req)
+	if err != nil {
+		return decisionError("approve", id, err)
+	}
+	if outputFlag == "json" {
+		return writeRaw(out, o.Raw)
+	}
+	_, _ = fmt.Fprintf(out, "Approved %s; the service merges %s once its checks pass.\n", id, firstNonEmpty(o.PRURL(), "the pull request"))
+	_, _ = fmt.Fprintf(out, "Follow it: claims orders watch %s\n", id)
+	return nil
+}
+
+var ordersRejectCmd = &cobra.Command{
+	Use:   "reject <id>",
+	Short: "Reject an order in PROpen: the service closes its pull request, the order ends Cancelled",
+	Long: `Rejects an order waiting in PROpen. --reason is required: the orderer
+reads it in the order's history and on the pull request. The service closes
+the pull request and the order ends Cancelled.
+
+The orderer may reject their own order (a cancel with a reason); anybody
+else needs an approval rule of the cluster that names them (403 otherwise).`,
+	Example: `  claims orders reject ord-0123456789ab --reason "use the small size, large needs a budget"`,
+	Args:    cobra.ExactArgs(1),
+	Run: func(cmd *cobra.Command, args []string) {
+		exitOn(runOrdersReject(os.Stdout, args[0]))
+	},
+}
+
+func runOrdersReject(out io.Writer, id string) error {
+	if err := checkOutput(); err != nil {
+		return err
+	}
+	reason := strings.TrimSpace(rejectReason)
+	if len(reason) > maxDecisionText {
+		return usagef("--reason: at most %d characters", maxDecisionText)
+	}
+	svc, err := resolveOrderService()
+	if err != nil {
+		return err
+	}
+	req := orders.RejectRequest{Reason: reason}
+	if interactiveMode() {
+		o, err := svc.client.Get(id)
+		if err != nil {
+			return decisionError("reject", id, err)
+		}
+		printOrder(out, o)
+		if req.Reason == "" {
+			if err := huh.NewText().Title("Why do you reject it?").
+				Description("The orderer reads it.").CharLimit(maxDecisionText).
+				Validate(func(s string) error {
+					if strings.TrimSpace(s) == "" {
+						return errors.New("a reason is required")
+					}
+					return nil
+				}).Value(&req.Reason).Run(); err != nil {
+				return err
+			}
+			req.Reason = strings.TrimSpace(req.Reason)
+		}
+		ok := false
+		if err := huh.NewConfirm().Title("Reject order " + id + "?").
+			Description("The service closes the pull request; the order ends Cancelled.").
+			Affirmative("Reject").Negative("Not now").Value(&ok).Run(); err != nil {
+			return err
+		}
+		if !ok {
+			return errAborted
+		}
+		req.ResourceVersion = o.Metadata.ResourceVersion
+	}
+	if req.Reason == "" {
+		return usagef("--reason is required: the orderer reads it")
+	}
+	o, err := svc.client.Reject(id, req)
+	if err != nil {
+		return decisionError("reject", id, err)
+	}
+	if outputFlag == "json" {
+		return writeRaw(out, o.Raw)
+	}
+	_, _ = fmt.Fprintf(out, "Rejected %s; the service closes the pull request and the order ends Cancelled.\n", id)
+	return nil
+}
+
+// approvalError is a refusal of approve/reject in the service's words. It
+// unwraps to the APIError, so the exit code stays the documented one (403:
+// 3, 404: 4).
+type approvalError struct {
+	msg string
+	ae  *templates.APIError
+}
+
+func (e *approvalError) Error() string { return e.msg }
+func (e *approvalError) Unwrap() error { return e.ae }
+
+// decisionError says why the service refused verb on order id. A 403 of
+// the order service is about the approval rules, not the API token, so the
+// token hint of templates.StatusError is dropped and the service's own
+// message shown; 409 says the order moved on.
+func decisionError(verb, id string, err error) error {
+	var ae *templates.APIError
+	if !errors.As(err, &ae) {
+		return err
+	}
+	msg := serviceMessage(ae)
+	switch ae.Status {
+	case 403:
+		return &approvalError{fmt.Sprintf("you may not %s order %s: %s", verb, id, msg), ae}
+	case 404:
+		return &approvalError{fmt.Sprintf("order %s not found (or not visible to you)", id), ae}
+	case 409:
+		return &approvalError{fmt.Sprintf("order %s cannot be %s now: %s (claims orders get %s shows where it is)", id, pastTense(verb), msg, id), ae}
+	}
+	return err
+}
+
+// serviceMessage is the `error` of the service's JSON body. For 401/403
+// StatusError keeps the raw body.
+func serviceMessage(ae *templates.APIError) string {
+	var parsed struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(ae.Message), &parsed) == nil && parsed.Error != "" {
+		return parsed.Error
+	}
+	return ae.Message
+}
+
+func pastTense(verb string) string {
+	if verb == "approve" {
+		return "approved"
+	}
+	return "rejected"
+}
+
+func init() {
+	for _, c := range []*cobra.Command{ordersPendingCmd, ordersApproveCmd, ordersRejectCmd} {
+		addOrderServiceFlags(c)
+		addOutputFlag(c)
+		c.Flags().BoolVar(&orderNonInter, "non-interactive", false, "Never ask (default without a terminal)")
+	}
+	ordersApproveCmd.Flags().StringVar(&approveComment, "comment", "", "Comment for the history and the pull request (optional)")
+	ordersRejectCmd.Flags().StringVar(&rejectReason, "reason", "", "Why (required): the orderer reads it")
+	ordersCmd.AddCommand(ordersPendingCmd, ordersApproveCmd, ordersRejectCmd)
+}

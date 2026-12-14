@@ -88,10 +88,13 @@ claims templates native-vm-labul-proxmox           # its parameters as your role
 claims clusters                                    # where can it go?
 claims order native-vm-labul-proxmox --cluster machinery-labul \
   -p name=demo -p size=small --reason "test VM"    # -> order ID, phase Ordered
-claims status demo --watch                         # PROpen (waits for a merge) ... Ready; a line per phase and per new message
+claims status demo --watch                         # PROpen (waits for an approval or a merge) ... Ready; a line per phase and per new message
 claims status                                      # where do my orders stand?
 claims orders list                                 # yours and your teams'
 claims orders cancel ord-0123456789ab              # before the merge
+claims orders pending                              # platform engineers: what may I approve now?
+claims orders approve ord-0123456789ab --comment "ok"         # the service merges the PR once green
+claims orders reject ord-0123456789ab --reason "wrong size"   # the service closes the PR, order Cancelled
 claims orders teardown ord-0123456789ab --reason "test done" --wait   # after the merge: delete-claim PR ... Deleted
 ```
 
