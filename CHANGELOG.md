@@ -1,3 +1,10 @@
+# [0.35.0](https://github.com/stuttgart-things/claims/compare/v0.34.1...v0.35.0) (2026-12-14)
+
+
+### Features
+
+* **orders:** claims orders pending/approve/reject ([#152](https://github.com/stuttgart-things/claims/issues/152)) ([#162](https://github.com/stuttgart-things/claims/issues/162)) ([1edb24a](https://github.com/stuttgart-things/claims/commit/1edb24a403595e348d1f4162eb7628dfee4ff20c)), closes [stuttgart-things/sthings-backstage#328](https://github.com/stuttgart-things/sthings-backstage/issues/328) [#371](https://github.com/stuttgart-things/claims/issues/371) [stuttgart-things/machinery-order-service#65](https://github.com/stuttgart-things/machinery-order-service/issues/65) [#131](https://github.com/stuttgart-things/claims/issues/131) [stuttgart-things/stuttgart-things#5642](https://github.com/stuttgart-things/stuttgart-things/issues/5642)
+
 ## [0.34.1](https://github.com/stuttgart-things/claims/compare/v0.34.0...v0.34.1) (2026-12-05)
 
 
