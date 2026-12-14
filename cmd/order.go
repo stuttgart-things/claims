@@ -766,12 +766,15 @@ func pickCluster(cs []orders.CatalogCluster) (string, error) {
 var ordersCmd = &cobra.Command{
 	Use:     "orders",
 	GroupID: groupClaims,
-	Short:   "Follow orders placed through machinery-order-service (list, get, watch, cancel, teardown)",
+	Short:   "Follow orders placed through machinery-order-service (list, get, watch, cancel, teardown, approve)",
 	Long: `Follow orders: list the ones you may see (yours and your teams'),
 show one, watch it until it is Ready (or fails), cancel it before the merge,
 tear it down after the merge.
 
-Phases: Ordered, PROpen (pull request open, waits for a merge), Merged,
+Platform engineers approve or reject orders waiting in PROpen (pending,
+approve, reject); the service merges or closes the pull request.
+
+Phases: Ordered, PROpen (pull request open, waits for an approval or a merge), Merged,
 Applied, Building, Ready; or Cancelled, Failed (Dismissed once someone
 closed it). A teardown goes on with
 TeardownPROpen (delete-claim pull request open), TearingDown (merged, the
@@ -780,6 +783,9 @@ fleet repo deletes the object) and Deleted.`,
   claims orders get ord-0123456789ab
   claims orders watch ord-0123456789ab
   claims orders cancel ord-0123456789ab
+  claims orders pending
+  claims orders approve ord-0123456789ab --comment "ok"
+  claims orders reject ord-0123456789ab --reason "wrong size"
   claims orders teardown ord-0123456789ab --reason "test done" --auto-merge --wait`,
 }
 
@@ -867,7 +873,8 @@ var ordersWatchCmd = &cobra.Command{
 --timeout. Exit code 1 when it ends Failed, Cancelled or Dismissed, or times
 out.
 
-PROpen waits for someone to merge the pull request. While a teardown runs,
+PROpen waits for someone to approve (claims orders approve) or merge the
+pull request. While a teardown runs,
 Ready is not final: the watch goes on until Deleted, and fails when the
 teardown is withdrawn or cannot be delivered.`,
 	Args: cobra.ExactArgs(1),
@@ -911,10 +918,13 @@ func watchOrder(out io.Writer, c *orders.Client, id, until string, timeout, inte
 			if verbose {
 				line := fmt.Sprintf("%s  %-9s %s", time.Now().UTC().Format("15:04:05"), ph, o.Status.Message)
 				if ph == "PROpen" && ph != last && o.PRURL() != "" {
-					if o.Spec.AutoMerge != nil {
+					switch d := o.Spec.Decision; {
+					case o.Spec.AutoMerge != nil:
 						line += "  " + o.PRURL() + " (auto-merge once its checks pass)"
-					} else {
-						line += "  " + o.PRURL() + " (waits for a merge)"
+					case d != nil && d.Decision == "Approved":
+						line += "  " + o.PRURL() + " (approved by " + d.By + ", merged once its checks pass)"
+					default:
+						line += "  " + o.PRURL() + " (waits for an approval or a merge: claims orders approve|reject " + o.ID() + ")"
 					}
 				}
 				if ph == "TeardownPROpen" && ph != last && o.TeardownPRURL() != "" {

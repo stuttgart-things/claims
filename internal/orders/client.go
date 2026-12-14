@@ -75,6 +75,8 @@ type Order struct {
 		AutoMerge *struct {
 			Rule string `json:"rule"`
 		} `json:"autoMerge,omitempty"`
+		// Decision is the approval decision (machinery-order-service ADR 0007).
+		Decision *Decision `json:"decision,omitempty"`
 		Teardown *struct {
 			Attempt     int    `json:"attempt"`
 			RequestedBy string `json:"requestedBy,omitempty"`
@@ -328,9 +330,20 @@ func (c *Client) Create(req CreateRequest) (*Order, error) {
 	return decodeOrder(raw)
 }
 
+// Decision is spec.decision: who approved or rejected the order.
+type Decision struct {
+	Decision string    `json:"decision"` // Approved or Rejected
+	By       string    `json:"by"`
+	At       time.Time `json:"at"`
+	Rule     string    `json:"rule,omitempty"`
+	Comment  string    `json:"comment,omitempty"`
+}
+
 // ListOptions narrow a list.
 type ListOptions struct {
 	Mine bool
+	// Approvable lists only the orders the caller may approve now.
+	Approvable bool
 	// All lists Dismissed orders as well; the service lists only what the
 	// caller may see either way.
 	All     bool
@@ -346,6 +359,9 @@ func (c *Client) List(opt ListOptions) ([]*Order, error) {
 	}
 	if opt.All {
 		q.Set("all", "true")
+	}
+	if opt.Approvable {
+		q.Set("approvable", "true")
 	}
 	if opt.Phase != "" {
 		q.Set("phase", opt.Phase)
@@ -397,6 +413,40 @@ type TeardownRequest struct {
 // delete-claim pull request (machinery-order-service ADR 0003).
 func (c *Client) Teardown(id string, req TeardownRequest) (*Order, error) {
 	raw, err := c.do(http.MethodPost, "/api/v1/orders/"+url.PathEscape(id)+"/teardown", req, http.StatusAccepted)
+	if err != nil {
+		return nil, err
+	}
+	return decodeOrder(raw)
+}
+
+// ApproveRequest is the body of POST /api/v1/orders/{id}/approve. The
+// service takes the decider from the token.
+type ApproveRequest struct {
+	Comment string `json:"comment,omitempty"`
+	// ResourceVersion, when set, must still be the order's (409 otherwise).
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+}
+
+// RejectRequest is the body of POST /api/v1/orders/{id}/reject.
+type RejectRequest struct {
+	Reason          string `json:"reason"`
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+}
+
+// Approve approves an order in PROpen: the service merges its pull request
+// once its checks pass (machinery-order-service ADR 0007).
+func (c *Client) Approve(id string, req ApproveRequest) (*Order, error) {
+	raw, err := c.do(http.MethodPost, "/api/v1/orders/"+url.PathEscape(id)+"/approve", req, http.StatusAccepted)
+	if err != nil {
+		return nil, err
+	}
+	return decodeOrder(raw)
+}
+
+// Reject rejects an order in PROpen: the service closes its pull request
+// and the order ends Cancelled.
+func (c *Client) Reject(id string, req RejectRequest) (*Order, error) {
+	raw, err := c.do(http.MethodPost, "/api/v1/orders/"+url.PathEscape(id)+"/reject", req, http.StatusAccepted)
 	if err != nil {
 		return nil, err
 	}

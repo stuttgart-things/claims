@@ -408,7 +408,7 @@ func TestOrderWaitAndOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := out.String()
-	if !strings.Contains(s, "PROpen") || !strings.Contains(s, "https://example.com/pr/7 (waits for a merge)") || !strings.Contains(s, "address 192.0.2.10") {
+	if !strings.Contains(s, "PROpen") || !strings.Contains(s, "https://example.com/pr/7 (waits for an approval or a merge: claims orders approve|reject ") || !strings.Contains(s, "address 192.0.2.10") {
 		t.Errorf("wait output:\n%s", s)
 	}
 
