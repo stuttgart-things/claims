@@ -1187,6 +1187,49 @@ func printOrder(out io.Writer, o *orders.Order) {
 			_, _ = fmt.Fprintln(out, line)
 		}
 	}
+	printUsage(out, o)
+}
+
+// printUsage prints "How to use" of a Ready order with a usage text
+// (claims#157): each part under its title, platform parts marked; nothing
+// without one. The text is Markdown and is printed as it is, indented.
+func printUsage(out io.Writer, o *orders.Order) {
+	u := o.UsageText()
+	if u == nil {
+		return
+	}
+	_, _ = fmt.Fprintln(out, "How to use:")
+	indent := func(text string) {
+		for _, l := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+			if strings.TrimSpace(l) == "" {
+				_, _ = fmt.Fprintln(out)
+				continue
+			}
+			_, _ = fmt.Fprintf(out, "  %s\n", l)
+		}
+	}
+	if len(u.Parts) == 0 {
+		indent(u.Text)
+	}
+	for i, p := range u.Parts {
+		if strings.TrimSpace(p.Text) == "" {
+			continue
+		}
+		if i > 0 {
+			_, _ = fmt.Fprintln(out)
+		}
+		title := p.Title
+		if p.Audience == "platform" {
+			title = strings.TrimSpace(title + " (platform team)")
+		}
+		if title != "" {
+			_, _ = fmt.Fprintf(out, "  %s\n", title)
+		}
+		indent(p.Text)
+	}
+	if u.Error != "" {
+		_, _ = fmt.Fprintf(out, "  (part of the text could not be rendered: %s)\n", u.Error)
+	}
 }
 
 func age(t time.Time) string {
