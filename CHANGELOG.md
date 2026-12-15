@@ -1,3 +1,10 @@
+# [0.37.0](https://github.com/stuttgart-things/claims/compare/v0.36.0...v0.37.0) (2026-12-15)
+
+
+### Features
+
+* **orders:** pending/approve/reject name teardowns (machinery-order-service[#101](https://github.com/stuttgart-things/claims/issues/101)) ([#164](https://github.com/stuttgart-things/claims/issues/164)) ([b147c0d](https://github.com/stuttgart-things/claims/commit/b147c0d8536d2d0c88d8dc66dfda5fc9b1ac2cb1)), closes [stuttgart-things/machinery-order-service#103](https://github.com/stuttgart-things/machinery-order-service/issues/103)
+
 # [0.36.0](https://github.com/stuttgart-things/claims/compare/v0.35.0...v0.36.0) (2026-12-15)
 
 
