@@ -1,3 +1,10 @@
+# [0.36.0](https://github.com/stuttgart-things/claims/compare/v0.35.0...v0.36.0) (2026-12-15)
+
+
+### Features
+
+* **status:** show the usage text of a Ready order ([#157](https://github.com/stuttgart-things/claims/issues/157)) ([#163](https://github.com/stuttgart-things/claims/issues/163)) ([c8deed7](https://github.com/stuttgart-things/claims/commit/c8deed7b15e426dc3f1984186efaf3f336d2da6f))
+
 # [0.35.0](https://github.com/stuttgart-things/claims/compare/v0.34.1...v0.35.0) (2026-12-14)
 
 
