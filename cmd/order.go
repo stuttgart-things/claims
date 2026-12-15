@@ -832,9 +832,20 @@ func writeOrderList(out io.Writer, list []*orders.Order) error {
 	_, _ = fmt.Fprintln(tw, "ID\tTEMPLATE\tCLUSTER\tPHASE\tAGE\tREQUESTED BY\tPR")
 	for _, o := range list {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", o.ID(), o.Spec.Template, o.Spec.Placement.ManagementCluster,
-			o.Phase(), age(o.Metadata.CreationTimestamp), o.Spec.RequestedBy, o.PRURL())
+			o.Phase(), age(o.Metadata.CreationTimestamp), o.Spec.RequestedBy, listPR(o))
 	}
 	return tw.Flush()
+}
+
+// listPR is the pull request an order waits on: the teardown's while it
+// is open (TeardownPROpen), else the order's.
+func listPR(o *orders.Order) string {
+	if o.Phase() == "TeardownPROpen" {
+		if u := o.TeardownPRURL(); u != "" {
+			return u
+		}
+	}
+	return o.PRURL()
 }
 
 var ordersGetCmd = &cobra.Command{

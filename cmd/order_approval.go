@@ -5,6 +5,9 @@ package cmd
 // machinery-order-service#65). claims only passes the decision on; who
 // may approve, and whether the order still can be, is the service's
 // answer. Same scope as Backstage's approvals page (sthings-backstage#328).
+// In TeardownPROpen the same calls decide the order's teardown
+// (machinery-order-service#101): approving merges the delete-claim pull
+// request, which deletes the resource.
 
 import (
 	"encoding/json"
@@ -31,11 +34,12 @@ var (
 
 var ordersPendingCmd = &cobra.Command{
 	Use:   "pending",
-	Short: "List the orders you may approve now (PROpen, by the clusters' approval rules)",
-	Long: `Lists the orders waiting in PROpen that you may approve now: the
-service applies the approval rules of each order's management cluster
-(claims clusters) and leaves out your own orders where self-approval is
-not allowed.`,
+	Short: "List the orders and teardowns you may approve now (PROpen, TeardownPROpen)",
+	Long: `Lists the orders waiting in PROpen, and the teardowns waiting in
+TeardownPROpen, that you may approve now: the service applies the approval
+rules of each order's management cluster (claims clusters) and leaves out
+your own orders where self-approval is not allowed. For a teardown the PR
+column is its delete-claim pull request; approving it deletes the resource.`,
 	Example: `  claims orders pending
   claims orders pending -o json`,
 	Args: cobra.NoArgs,
@@ -71,10 +75,11 @@ func runOrdersPending(out io.Writer) error {
 
 var ordersApproveCmd = &cobra.Command{
 	Use:   "approve <id>",
-	Short: "Approve an order in PROpen: the service merges its pull request once its checks pass",
+	Short: "Approve an order in PROpen (or its teardown in TeardownPROpen): the service merges the pull request once its checks pass",
 	Long: `Approves an order waiting in PROpen. The service records you as the
 approver (from your token), comments on the pull request and merges it once
-its checks pass.
+its checks pass. In TeardownPROpen it approves the teardown: the service
+merges the delete-claim pull request and the resource is deleted.
 
 Interactively the order is shown first and the approval is sent for the
 order as shown: if it changed in the meantime the service refuses (409).
@@ -107,9 +112,13 @@ func runOrdersApprove(out io.Writer, id string) error {
 			return decisionError("approve", id, err)
 		}
 		printOrder(out, o)
+		title, desc := "Approve order "+id+"?", "The service merges the pull request once its checks pass."
+		if isTeardownDecision(o) {
+			title = "Approve the teardown of order " + id + "?"
+			desc = "The service merges the delete-claim pull request once its checks pass: this DELETES the resource."
+		}
 		ok := false
-		if err := huh.NewConfirm().Title("Approve order " + id + "?").
-			Description("The service merges the pull request once its checks pass.").
+		if err := huh.NewConfirm().Title(title).Description(desc).
 			Affirmative("Approve").Negative("Not now").Value(&ok).Run(); err != nil {
 			return err
 		}
@@ -125,17 +134,23 @@ func runOrdersApprove(out io.Writer, id string) error {
 	if outputFlag == "json" {
 		return writeRaw(out, o.Raw)
 	}
-	_, _ = fmt.Fprintf(out, "Approved %s; the service merges %s once its checks pass.\n", id, firstNonEmpty(o.PRURL(), "the pull request"))
+	if isTeardownDecision(o) {
+		_, _ = fmt.Fprintf(out, "Approved the teardown of %s; the service merges %s once its checks pass, then the resource is deleted.\n",
+			id, firstNonEmpty(o.TeardownPRURL(), "the delete-claim pull request"))
+	} else {
+		_, _ = fmt.Fprintf(out, "Approved %s; the service merges %s once its checks pass.\n", id, firstNonEmpty(o.PRURL(), "the pull request"))
+	}
 	_, _ = fmt.Fprintf(out, "Follow it: claims orders watch %s\n", id)
 	return nil
 }
 
 var ordersRejectCmd = &cobra.Command{
 	Use:   "reject <id>",
-	Short: "Reject an order in PROpen: the service closes its pull request, the order ends Cancelled",
+	Short: "Reject an order in PROpen (or its teardown in TeardownPROpen): the service closes the pull request",
 	Long: `Rejects an order waiting in PROpen. --reason is required: the orderer
 reads it in the order's history and on the pull request. The service closes
-the pull request and the order ends Cancelled.
+the pull request and the order ends Cancelled. In TeardownPROpen it rejects
+the teardown: the delete-claim pull request is closed and the order stays.
 
 The orderer may reject their own order (a cancel with a reason); anybody
 else needs an approval rule of the cluster that names them (403 otherwise).`,
@@ -178,9 +193,13 @@ func runOrdersReject(out io.Writer, id string) error {
 			}
 			req.Reason = strings.TrimSpace(req.Reason)
 		}
+		title, desc := "Reject order "+id+"?", "The service closes the pull request; the order ends Cancelled."
+		if isTeardownDecision(o) {
+			title = "Reject the teardown of order " + id + "?"
+			desc = "The service closes the delete-claim pull request; the order and its resource stay."
+		}
 		ok := false
-		if err := huh.NewConfirm().Title("Reject order " + id + "?").
-			Description("The service closes the pull request; the order ends Cancelled.").
+		if err := huh.NewConfirm().Title(title).Description(desc).
 			Affirmative("Reject").Negative("Not now").Value(&ok).Run(); err != nil {
 			return err
 		}
@@ -199,8 +218,19 @@ func runOrdersReject(out io.Writer, id string) error {
 	if outputFlag == "json" {
 		return writeRaw(out, o.Raw)
 	}
+	if isTeardownDecision(o) {
+		_, _ = fmt.Fprintf(out, "Rejected the teardown of %s; the service closes %s and the order stays.\n",
+			id, firstNonEmpty(o.TeardownPRURL(), "the delete-claim pull request"))
+		return nil
+	}
 	_, _ = fmt.Fprintf(out, "Rejected %s; the service closes the pull request and the order ends Cancelled.\n", id)
 	return nil
+}
+
+// isTeardownDecision reports whether a decision on o is about its teardown
+// (machinery-order-service#101): its delete-claim pull request is open.
+func isTeardownDecision(o *orders.Order) bool {
+	return o.Phase() == "TeardownPROpen"
 }
 
 // approvalError is a refusal of approve/reject in the service's words. It
