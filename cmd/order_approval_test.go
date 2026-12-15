@@ -34,7 +34,7 @@ func (f *fakeApprovals) handler() http.Handler {
 					"placement": map[string]any{"managementCluster": "mc-a"}},
 				"status": map[string]any{"phase": "PROpen",
 					"delivery": map[string]any{"pullRequest": map[string]any{"number": 7, "url": "https://example.com/pr/7"}}},
-			})
+			}, teardownItem("ord-td"))
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "OrderList", "items": items})
 	})
@@ -56,6 +56,10 @@ func (f *fakeApprovals) handler() http.Handler {
 			w.WriteHeader(409)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "the order was approved by user:default/pe already"})
 			return
+		case "ord-td":
+			w.WriteHeader(202)
+			_ = json.NewEncoder(w).Encode(teardownItem("ord-td"))
+			return
 		}
 		w.WriteHeader(202)
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -67,6 +71,21 @@ func (f *fakeApprovals) handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/orders/{id}/approve", decide)
 	mux.HandleFunc("POST /api/v1/orders/{id}/reject", decide)
 	return mux
+}
+
+// teardownItem is an order whose teardown waits for approval
+// (machinery-order-service#101).
+func teardownItem(id string) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"name": id, "creationTimestamp": "2026-12-14T08:00:00Z"},
+		"spec": map[string]any{"template": "vm", "requestedBy": "user:default/dev",
+			"placement": map[string]any{"managementCluster": "mc-a"},
+			"teardown":  map[string]any{"attempt": 1, "requestedBy": "user:default/ops"}},
+		"status": map[string]any{"phase": "TeardownPROpen",
+			"delivery": map[string]any{"pullRequest": map[string]any{"number": 7, "url": "https://example.com/pr/7"}},
+			"teardown": map[string]any{"attempt": 1,
+				"delivery": map[string]any{"pullRequest": map[string]any{"number": 9, "url": "https://example.com/pr/9"}}}},
+	}
 }
 
 func setupApprovalTest(t *testing.T) *fakeApprovals {
@@ -167,5 +186,34 @@ func TestOrdersApproveRefused(t *testing.T) {
 	}
 	if exitCode(err) != exitCodeError {
 		t.Errorf("409 exit %d", exitCode(err))
+	}
+}
+
+// TestOrdersTeardownDecision: pending lists a teardown with its
+// delete-claim PR; approve and reject say what they do to it.
+func TestOrdersTeardownDecision(t *testing.T) {
+	setupApprovalTest(t)
+	var out bytes.Buffer
+	if err := runOrdersPending(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "TeardownPROpen") || !strings.Contains(out.String(), "https://example.com/pr/9") {
+		t.Errorf("pending:\n%s", out.String())
+	}
+	out.Reset()
+	if err := runOrdersApprove(&out, "ord-td"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Approved the teardown of ord-td; the service merges https://example.com/pr/9") ||
+		!strings.Contains(out.String(), "deleted") {
+		t.Errorf("approve:\n%s", out.String())
+	}
+	rejectReason = "still needed"
+	out.Reset()
+	if err := runOrdersReject(&out, "ord-td"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Rejected the teardown of ord-td") || !strings.Contains(out.String(), "the order stays") {
+		t.Errorf("reject:\n%s", out.String())
 	}
 }
