@@ -369,3 +369,46 @@ func TestStatusLiveNotFound(t *testing.T) {
 		t.Errorf("Live, want just \"not found\":\n%s", out.String())
 	}
 }
+
+// claims#157: a Ready order shows its usage text, each part under its
+// title; a platform part (only admins get it from the service) is marked.
+func TestStatusShowsUsage(t *testing.T) {
+	f := setupStatusTest(t)
+	f.listItems[0]["status"].(map[string]any)["usage"] = map[string]any{
+		"text":       "joined",
+		"renderedAt": "2026-01-02T05:00:00Z",
+		"parts": []any{
+			map[string]any{"kind": "template", "audience": "user", "title": "VM alpha", "text": "ssh **sthings@192.0.2.20**\n\nthen run it"},
+			map[string]any{"kind": "cluster", "audience": "platform", "title": "On mc-a", "text": "kubectl get nativevm alpha-vm"},
+		},
+	}
+	var out bytes.Buffer
+	if err := runStatus(&out, []string{"ord-alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"How to use:", "  VM alpha\n", "  ssh **sthings@192.0.2.20**\n", "  then run it\n",
+		"  On mc-a (platform team)\n", "  kubectl get nativevm alpha-vm\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("misses %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "joined") {
+		t.Errorf("parts given: the joined text is not printed as well:\n%s", out.String())
+	}
+}
+
+// No usage text (older service, template without one), or not Ready:
+// nothing, no error.
+func TestStatusWithoutUsage(t *testing.T) {
+	f := setupStatusTest(t)
+	f.listItems[1]["status"].(map[string]any)["usage"] = map[string]any{"text": "stale text"}
+	for _, id := range []string{"ord-alpha", "ord-beta-vm"} {
+		var out bytes.Buffer
+		if err := runStatus(&out, []string{id}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), "How to use") || strings.Contains(out.String(), "stale text") {
+			t.Errorf("%s:\n%s", id, out.String())
+		}
+	}
+}

@@ -137,9 +137,42 @@ type Order struct {
 			Reason  string `json:"reason,omitempty"`
 			Message string `json:"message,omitempty"`
 		} `json:"conditions,omitempty"`
+		// Usage is how to use what the order built (machinery-order-service
+		// #72), written while the order is Ready (claims#157).
+		Usage *Usage `json:"usage,omitempty"`
 	} `json:"status"`
 
 	Raw json.RawMessage `json:"-"`
+}
+
+// Usage is an order's usage text: Markdown, never secrets. Text joins the
+// user-facing parts; Parts keeps them apart (platform parts only for the
+// platform team: the service drops them for everyone else).
+type Usage struct {
+	Text  string      `json:"text"`
+	Error string      `json:"error,omitempty"`
+	Parts []UsagePart `json:"parts,omitempty"`
+}
+
+// UsagePart is one part of a usage text (template, cluster, runtime).
+type UsagePart struct {
+	Kind     string `json:"kind"`
+	Audience string `json:"audience,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Text     string `json:"text"`
+}
+
+// UsageText is the usage text to show: only while the order is Ready, nil
+// when there is none (older service, template without usage).
+func (o *Order) UsageText() *Usage {
+	u := o.Status.Usage
+	if o.Phase() != "Ready" || u == nil {
+		return nil
+	}
+	if strings.TrimSpace(u.Text) == "" && len(u.Parts) == 0 {
+		return nil
+	}
+	return u
 }
 
 // ID is the order ID.

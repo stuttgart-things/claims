@@ -45,6 +45,10 @@ is exit 4.
 
 --watch follows the order like claims orders watch and shows it at the end.
 
+A Ready order with a usage text (how to use what it built, from the
+template and the management cluster) shows it under "How to use", as
+claims orders get does; -o json has it in status.usage.
+
 Exit codes (a name behaves like a lookup by ID):
   0  order read, any phase (without --watch)
   1  error (5xx, connection); with --watch: the order ends Dismissed,
@@ -96,6 +100,7 @@ func runStatus(out io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
+		o = withUsage(svc.client, o)
 		if outputFlag == "json" {
 			return writeRaw(out, o.Raw)
 		}
@@ -112,6 +117,19 @@ func runStatus(out io.Writer, args []string) error {
 	}
 	printOrder(out, o)
 	return nil
+}
+
+// withUsage reads a Ready order once more when it has no usage text yet:
+// the service writes it right after the order reaches Ready (claims#157).
+// Any error keeps the order as it was.
+func withUsage(c *orders.Client, o *orders.Order) *orders.Order {
+	if o.Phase() != "Ready" || o.UsageText() != nil {
+		return o
+	}
+	if again, err := c.Get(o.ID()); err == nil && again.Phase() == "Ready" {
+		return again
+	}
+	return o
 }
 
 // findOrder turns arg into an order ID: an ID (ord-...) as it is, a name by
