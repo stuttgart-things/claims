@@ -1016,7 +1016,9 @@ delete-claim/<name> pull request that removes the order's file; once it is
 merged, the fleet repo's delete-claim-xr.yaml deletes the object on the
 management cluster. The order goes TeardownPROpen, TearingDown, Deleted.
 
-Whoever may see the order may tear it down; a human merges. --auto-merge lets
+Whoever may see the order may tear it down. An approver decides it (claims
+orders pending/approve/reject, Backstage /approvals) where a rule of the
+cluster covers teardowns, else a human merges. --auto-merge lets
 the service merge it once its checks pass, only for the orderer and only
 where a rule of the cluster allows teardowns (claims clusters: "for
 teardown"). --wait follows the order until Deleted.`,
@@ -1053,7 +1055,7 @@ func runOrdersTeardown(out io.Writer, id string) error {
 	}
 	verbose := outputFlag != "json"
 	if verbose {
-		how := "a human merges it"
+		how := "an approver decides it (claims orders approve/reject) or a human merges it"
 		if t := o.Spec.Teardown; t != nil && t.AutoMerge != nil {
 			how = "the service merges it once its checks pass (rule " + t.AutoMerge.Rule + ")"
 		}
