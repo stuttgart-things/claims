@@ -1,3 +1,10 @@
+## [0.37.1](https://github.com/stuttgart-things/claims/compare/v0.37.0...v0.37.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **orders:** teardown output names the approval path (machinery-order-service[#101](https://github.com/stuttgart-things/claims/issues/101)) ([#165](https://github.com/stuttgart-things/claims/issues/165)) ([5afea8f](https://github.com/stuttgart-things/claims/commit/5afea8f2e373e5f375560486bfd263761fa36daa))
+
 # [0.37.0](https://github.com/stuttgart-things/claims/compare/v0.36.0...v0.37.0) (2026-12-15)
 
 
