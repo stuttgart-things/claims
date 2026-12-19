@@ -10,7 +10,6 @@ package cmd
 // request, which deletes the resource.
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -245,15 +244,15 @@ func (e *approvalError) Error() string { return e.msg }
 func (e *approvalError) Unwrap() error { return e.ae }
 
 // decisionError says why the service refused verb on order id. A 403 of
-// the order service is about the approval rules, not the API token, so the
-// token hint of templates.StatusError is dropped and the service's own
-// message shown; 409 says the order moved on.
+// the order service is about the approval rules, so the hint of
+// templates.ServiceStatusError is dropped and the service's own message
+// shown; 409 says the order moved on.
 func decisionError(verb, id string, err error) error {
 	var ae *templates.APIError
 	if !errors.As(err, &ae) {
 		return err
 	}
-	msg := serviceMessage(ae)
+	msg := ae.Message
 	switch ae.Status {
 	case 403:
 		return &approvalError{fmt.Sprintf("you may not %s order %s: %s", verb, id, msg), ae}
@@ -263,18 +262,6 @@ func decisionError(verb, id string, err error) error {
 		return &approvalError{fmt.Sprintf("order %s cannot be %s now: %s (claims orders get %s shows where it is)", id, pastTense(verb), msg, id), ae}
 	}
 	return err
-}
-
-// serviceMessage is the `error` of the service's JSON body. For 401/403
-// StatusError keeps the raw body.
-func serviceMessage(ae *templates.APIError) string {
-	var parsed struct {
-		Error string `json:"error"`
-	}
-	if json.Unmarshal([]byte(ae.Message), &parsed) == nil && parsed.Error != "" {
-		return parsed.Error
-	}
-	return ae.Message
 }
 
 func pastTense(verb string) string {

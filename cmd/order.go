@@ -344,6 +344,11 @@ var clustersCmd = &cobra.Command{
 	Use:     "clusters",
 	GroupID: groupClaims,
 	Short:   "List the management clusters orders can go to",
+	Long: `Lists the management clusters orders can go to: whether they take
+orders, which XR kinds (KINDS, all = every kind), who may order with
+--auto-merge, and who may name which clusters in an order's cluster
+parameters such as clusters of minio-bucket (TARGET CLUSTERS; admins only
+without rules). The rules follow the table. -o json is the service's answer.`,
 	Example: `  claims clusters
   claims clusters -o json`,
 	Args: cobra.NoArgs,
@@ -365,15 +370,25 @@ func runClusters(out io.Writer) error {
 		return err
 	}
 	if outputFlag == "json" {
-		return writeJSON(out, cs)
+		// As the service sent them: fields claims does not know yet
+		// (targetClusters before #167, allowedKinds before #141) pass.
+		raws := make([]json.RawMessage, len(cs))
+		for i, c := range cs {
+			raws[i] = c.Raw
+		}
+		return writeJSON(out, raws)
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "NAME\tLAB\tTAKES ORDERS\tAUTO-MERGE\tORDERS PATH")
-	var rules []string
+	_, _ = fmt.Fprintln(tw, "NAME\tLAB\tTAKES ORDERS\tKINDS\tAUTO-MERGE\tTARGET CLUSTERS\tORDERS PATH")
+	var rules, targets []string
 	for _, c := range cs {
 		takes := "yes"
 		if c.Cordoned {
 			takes = "no (cordoned)"
+		}
+		kinds := "all"
+		if len(c.AllowedKinds) > 0 {
+			kinds = strings.Join(c.AllowedKinds, ",")
 		}
 		am := "-"
 		if c.AutoMerge != nil && len(c.AutoMerge.Rules) > 0 {
@@ -382,7 +397,14 @@ func runClusters(out io.Writer) error {
 				rules = append(rules, "  "+c.Name+"  "+r.String())
 			}
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.Name, c.Lab, takes, am, c.OrdersPath)
+		tc := "admins only"
+		if c.TargetClusters != nil && len(c.TargetClusters.Rules) > 0 {
+			tc = fmt.Sprintf("%d rule(s)", len(c.TargetClusters.Rules))
+			for _, r := range c.TargetClusters.Rules {
+				targets = append(targets, "  "+c.Name+"  "+r.String())
+			}
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", c.Name, c.Lab, takes, kinds, am, tc, c.OrdersPath)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -390,6 +412,12 @@ func runClusters(out io.Writer) error {
 	if len(rules) > 0 {
 		_, _ = fmt.Fprintln(out, "\nAuto-merge rules (claims order --auto-merge):")
 		for _, r := range rules {
+			_, _ = fmt.Fprintln(out, r)
+		}
+	}
+	if len(targets) > 0 {
+		_, _ = fmt.Fprintln(out, "\nTarget cluster rules (who may name which clusters, e.g. -p clusters=a,b; admins always may):")
+		for _, r := range targets {
 			_, _ = fmt.Fprintln(out, r)
 		}
 	}
@@ -1296,7 +1324,7 @@ func init() {
 	f.StringVar(&orderCluster, "cluster", "", "Management cluster (list them: claims clusters)")
 	f.StringVar(&orderReason, "reason", "", "Why, shown in the pull request")
 	f.BoolVar(&orderAutoMerge, "auto-merge", false, "Let the service merge the pull request once its checks pass (only where a rule of the cluster allows it; see claims clusters)")
-	f.StringSliceVarP(&orderParams, "param", "p", nil, "Parameter key=value (repeatable)")
+	f.StringArrayVarP(&orderParams, "param", "p", nil, "Parameter key=value (repeatable; commas stay in the value: -p clusters=a,b)")
 	f.StringVarP(&orderParamsFile, "params-file", "f", "", "YAML/JSON file with template and parameters")
 	f.BoolVar(&orderWait, "wait", false, "Wait until the order is Ready (or fails); PROpen waits for a merge")
 	f.DurationVar(&orderWaitTimeout, "timeout", 60*time.Minute, "How long --wait waits")

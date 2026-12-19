@@ -129,7 +129,11 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 	mux.HandleFunc("GET /api/v1/management-clusters", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"name": "mc-a", "lab": "lab-a", "cordoned": false,
 			"autoMerge": map[string]any{"rules": []any{map[string]any{"name": "personas", "groups": []string{"group:default/ai-personas"},
-				"templates": []string{"vm"}, "parameters": map[string]any{"size": []string{"small"}}}}}}}})
+				"templates": []string{"vm"}, "parameters": map[string]any{"size": []string{"small"}}}}}},
+			map[string]any{"name": "mc-b", "lab": "lab-b", "allowedKinds": []string{"MinioBucket"}, "futureField": "kept",
+				"targetClusters": map[string]any{"rules": []any{map[string]any{"name": "abnahme-106", "users": []string{"user:default/mcfly"},
+					"clusters": []string{"apps-dev"}, "templates": []string{"minio-bucket"}}}}},
+		}})
 	})
 	mux.HandleFunc("POST /api/v1/orders", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -596,5 +600,101 @@ func TestOrdersGetAddressNotReady(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "192.0.2.12 (not ready yet: phase Building; ssh may be refused until Ready)") {
 		t.Errorf("get:\n%s", out.String())
+	}
+}
+
+// -p keeps commas in the value (claims#168): -p clusters=a,b is one
+// parameter clusters with both clusters, as for render (#83), and for
+// encrypt.
+func TestParamFlagKeepsCommas(t *testing.T) {
+	f := setupOrderTest(t)
+	if err := orderCmd.ParseFlags([]string{"-p", "name=demo", "-p", "clusters=apps-dev,oidc-test1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(orderParams) != 2 || orderParams[1] != "clusters=apps-dev,oidc-test1" {
+		t.Fatalf("order -p: %q", orderParams)
+	}
+	orderCluster = "mc-a"
+	if err := runOrder(&bytes.Buffer{}, []string{"vm"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.created[0]["parameters"].(map[string]any)["clusters"]; got != "apps-dev,oidc-test1" {
+		t.Errorf("clusters sent as %#v", got)
+	}
+
+	t.Cleanup(func() { encryptInlineParams = nil })
+	if err := encryptCmd.ParseFlags([]string{"-p", "clusters=a,b"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(encryptInlineParams) != 1 || encryptInlineParams[0] != "clusters=a,b" {
+		t.Errorf("encrypt -p: %q", encryptInlineParams)
+	}
+}
+
+// A 403 of the order service is not claim-machinery-api's: no token/owner
+// hint, the service's reason (fields.clusters) once, and where the rules
+// are (claims#166).
+func TestOrderRefusedByService(t *testing.T) {
+	f := setupOrderTest(t)
+	why := "clusters=oidc-test1: user:default/mcfly may not name cluster oidc-test1 on management cluster mc-a (spec.targetClusters.rules: GET /api/v1/management-clusters); leave clusters empty or ask the cluster's team"
+	f.postStatus, f.postBody = 403, map[string]any{"error": why, "fields": map[string]string{"clusters": why}}
+	orderCluster, orderParams = "mc-a", []string{"name=demo", "clusters=apps-dev,oidc-test1"}
+	err := runOrder(&bytes.Buffer{}, []string{"vm"})
+	if err == nil || exitCode(err) != exitCodeDenied {
+		t.Fatalf("err %v (exit %d)", err, exitCode(err))
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "claim-machinery-api") || strings.Contains(msg, "owner") {
+		t.Errorf("claim-machinery-api hint on an order service 403:\n%s", msg)
+	}
+	if strings.Count(msg, "may not name cluster oidc-test1") != 1 {
+		t.Errorf("reason not exactly once:\n%s", msg)
+	}
+	if !strings.Contains(msg, "order of template vm on mc-a refused: clusters=oidc-test1") || !strings.Contains(msg, "claims clusters") {
+		t.Errorf("message:\n%s", msg)
+	}
+	if strings.Contains(msg, `{"error"`) {
+		t.Errorf("raw JSON body in the message:\n%s", msg)
+	}
+}
+
+// claims clusters shows allowedKinds (#141) and targetClusters (#167); -o
+// json passes the service's answer through, fields claims does not know
+// included.
+func TestClustersKindsAndTargetClusters(t *testing.T) {
+	setupOrderTest(t)
+	var out bytes.Buffer
+	if err := runClusters(&out); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"KINDS", "TARGET CLUSTERS",
+		"Target cluster rules",
+		"mc-b  abnahme-106: user:default/mcfly; clusters apps-dev; templates minio-bucket",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q:\n%s", want, got)
+		}
+	}
+	lines := strings.Split(got, "\n")
+	if f := strings.Fields(lines[1]); f[0] != "mc-a" || f[3] != "all" || !strings.Contains(lines[1], "admins only") {
+		t.Errorf("mc-a row: %q", lines[1])
+	}
+	if f := strings.Fields(lines[2]); f[0] != "mc-b" || f[3] != "MinioBucket" || f[4] != "-" || !strings.Contains(lines[2], "1 rule(s)") {
+		t.Errorf("mc-b row: %q", lines[2])
+	}
+
+	outputFlag = "json"
+	out.Reset()
+	if err := runClusters(&out); err != nil {
+		t.Fatal(err)
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(out.Bytes(), &list); err != nil || len(list) != 2 {
+		t.Fatalf("json %q: %v", out.String(), err)
+	}
+	if list[1]["futureField"] != "kept" || list[1]["targetClusters"] == nil || list[1]["allowedKinds"] == nil {
+		t.Errorf("json does not pass the service's fields through: %v", list[1])
 	}
 }
