@@ -27,6 +27,7 @@ type fakeOrderService struct {
 	amGets    int
 	tdGets    int
 	teardowns []map[string]any
+	extends   []map[string]any
 
 	// contract knobs (TestOrderContract)
 	catalogStatus int           // non-zero: the catalog answers this status (-1: 200, not JSON)
@@ -134,6 +135,7 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 			"autoMerge": map[string]any{"rules": []any{map[string]any{"name": "personas", "groups": []string{"group:default/ai-personas"},
 				"templates": []string{"vm"}, "parameters": map[string]any{"size": []string{"small"}}}}}},
 			map[string]any{"name": "mc-b", "lab": "lab-b", "allowedKinds": []string{"MinioBucket"}, "futureField": "kept",
+				"lifetime": map[string]any{"default": "168h0m0s", "max": "720h0m0s"},
 				"targetClusters": map[string]any{"rules": []any{map[string]any{"name": "abnahme-106", "users": []string{"user:default/mcfly"},
 					"clusters": []string{"apps-dev"}, "templates": []string{"minio-bucket"}}}}},
 		}})
@@ -165,6 +167,12 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 			return
 		}
 		spec := map[string]any{"template": body["template"], "placement": map[string]any{"managementCluster": body["managementCluster"]}}
+		status := map[string]any{"phase": "Ordered", "message": "accepted"}
+		if body["lifetime"] != nil {
+			exp := time.Now().Add(49 * time.Hour).UTC().Format(time.RFC3339)
+			spec["lifetime"] = map[string]any{"requested": "48h0m0s", "source": "orderer", "expiresAt": exp}
+			status["expiresAt"] = exp
+		}
 		if body["autoMerge"] == true {
 			spec["autoMerge"] = map[string]any{"rule": "personas"}
 		}
@@ -172,7 +180,28 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"metadata": map[string]any{"name": postID},
 			"spec":     spec,
-			"status":   map[string]any{"phase": "Ordered", "message": "accepted"},
+			"status":   status,
+		})
+	})
+	// ord-lt: an order with a lifetime (machinery-order-service#30).
+	mux.HandleFunc("POST /api/v1/orders/{id}/extend", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.extends = append(f.extends, body)
+		f.mu.Unlock()
+		if body["lifetime"] == "40d" {
+			w.WriteHeader(400)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "lifetime: the order may live until 2027-01-18T10:00:00Z at the latest",
+				"fields": map[string]any{"lifetime": "past the limit"}})
+			return
+		}
+		exp := time.Now().Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"metadata": map[string]any{"name": r.PathValue("id")},
+			"spec": map[string]any{"lifetime": map[string]any{"requested": "168h0m0s", "source": "default", "expiresAt": exp,
+				"limit": "2027-01-18T10:00:00Z", "extensions": []any{map[string]any{"by": "user:default/pat", "at": exp, "to": exp}}}},
+			"status": map[string]any{"phase": "TeardownPROpen", "expiresAt": exp},
 		})
 	})
 	mux.HandleFunc("GET /api/v1/orders/ord-am", func(w http.ResponseWriter, r *http.Request) {
@@ -349,7 +378,7 @@ func setupOrderTest(t *testing.T) *fakeOrderService {
 	t.Setenv("CLAIM_API_TOKEN", "test-token")
 	reset := func() {
 		orderCluster, orderReason, orderParams, orderParamsFile = "", "", nil, ""
-		orderAutoMerge = false
+		orderAutoMerge, orderLifetime, extendLifetime, extendUntil = false, "", "", ""
 		orderWait, orderNonInter, outputFlag = false, true, "table"
 		orderWaitTimeout, watchInterval, watchUntil = time.Minute, time.Millisecond, ""
 		teardownReason, teardownAutoMerge, teardownWait, teardownTimeout = "", false, false, time.Minute
@@ -741,5 +770,61 @@ func TestOrderServiceParams(t *testing.T) {
 	got := orders.WithoutServiceParams(form.result())
 	if len(got) != 1 || got["name"] != "demo" {
 		t.Errorf("form sends %v", got)
+	}
+}
+
+// TestOrderLifetime: --lifetime goes to the service, the expiry is shown,
+// claims orders extend passes --by/--until on (machinery-order-service#30).
+func TestOrderLifetime(t *testing.T) {
+	f := setupOrderTest(t)
+	orderCluster, orderLifetime, orderParams = "mc-a", "2d", []string{"name=demo", "size=small"}
+	var out bytes.Buffer
+	if err := runOrder(&out, []string{"vm"}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if f.created[0]["lifetime"] != "2d" {
+		t.Errorf("request %v", f.created[0])
+	}
+	if !strings.Contains(out.String(), "Expires: ") || !strings.Contains(out.String(), "(in 2d); extend it with claims orders extend ord-1") {
+		t.Errorf("output:\n%s", out.String())
+	}
+
+	out.Reset()
+	extendLifetime = "40d"
+	if err := runOrdersExtend(&out, "ord-lt"); err == nil || !strings.Contains(err.Error(), "at the latest") {
+		t.Errorf("past the limit: %v", err)
+	}
+	extendLifetime, extendUntil = "7d", "2027-01-01T00:00:00Z"
+	if err := runOrdersExtend(&out, "ord-lt"); err == nil || !strings.Contains(err.Error(), "give one of them") {
+		t.Errorf("both: %v", err)
+	}
+	extendLifetime, extendUntil = "", "tomorrow"
+	if err := runOrdersExtend(&out, "ord-lt"); err == nil || !strings.Contains(err.Error(), "RFC 3339") {
+		t.Errorf("bad until: %v", err)
+	}
+	extendUntil = ""
+	if err := runOrdersExtend(&out, "ord-lt"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.extends) != 2 || f.extends[0]["lifetime"] != "40d" || len(f.extends[1]) != 0 {
+		t.Errorf("requests %v", f.extends)
+	}
+	for _, want := range []string{"Order ord-lt extended: expires ", "(in 6d)", "until 2027-01-18T10:00:00Z at the latest", "closes its teardown pull request"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in:\n%s", want, out.String())
+		}
+	}
+
+	out.Reset()
+	if err := runClusters(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "LIFETIME") || !strings.Contains(out.String(), "default 7d, max 30d") {
+		t.Errorf("clusters:\n%s", out.String())
+	}
+	for in, want := range map[string]string{"168h0m0s": "7d", "36h0m0s": "1d12h", "1h30m0s": "1h30m", "30m0s": "30m", "x": "x"} {
+		if got := durText(in); got != want {
+			t.Errorf("durText(%s) = %s, want %s", in, got, want)
+		}
 	}
 }
