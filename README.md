@@ -43,6 +43,7 @@ go build -o claims .
 | `claims status` | Where do my orders stand: an overview of yours, or one order by ID or name (`--watch` follows it) |
 | `claims orders` | Follow orders: `list`, `get`, `watch`, `cancel`, `teardown` |
 | `claims clusters` | List the management clusters orders can go to |
+| `claims mcp` | Local MCP server (stdio) for agents: catalog and your orders, with your login (read-only for now) |
 | `claims render` | Render claim templates, save locally or via Git PR (`--create-pr`: platform / emergency path, orders go through `claims order`) |
 | `claims encrypt` | Create a SOPS-encrypted Kubernetes Secret via Git PR |
 | `claims delete` | Delete a claim via Git PR (platform / emergency path; an order is torn down with `claims orders teardown`) |
@@ -194,6 +195,22 @@ changes this: if it fails, claims orders anyway and the service decides.
 
 `render --stdout` and `--dry-run` order nothing, so they ask claim-machinery-api
 not to send an order notification (`notify=false`).
+
+### mcp: agents read the catalog and follow orders
+
+```bash
+claims login
+claude mcp add claims -- claims mcp     # Claude Code; any MCP client that starts a stdio server works
+```
+
+`claims mcp` serves the order service to an agent with the login of the person
+who runs it, so the agent sees exactly what that person sees (role profile,
+`orderRoles`, their orders). Tools: `list_templates`, `get_template`,
+`list_clusters`, `list_orders` (yours unless `all_visible`), `get_order` (with
+the usage text by part once Ready). This version only reads. Ordering follows
+with a confirmation the server asks for itself before anything is sent;
+cancel, teardown and dismiss after that (#159). Endpoint and auth flags are
+the ones of `claims order`; stdout is the MCP protocol, warnings go to stderr.
 
 ### render
 
