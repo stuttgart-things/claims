@@ -2,6 +2,8 @@ package templates
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -376,5 +378,28 @@ func TestRenderTemplateParameterErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// ServiceStatusError parses the body for 401/403 too and takes the hint of
+// the service (claims#166).
+func TestServiceStatusError(t *testing.T) {
+	resp := func(status int, body string) *http.Response {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
+	}
+	hint := func(status int, fields map[string]string) string {
+		return fmt.Sprintf("hint %d %d", status, len(fields))
+	}
+	err := ServiceStatusError(resp(403, `{"error":"may not name cluster x","fields":{"clusters":"may not name cluster x"}}`), hint)
+	ae := err.(*APIError)
+	if ae.Message != "may not name cluster x" || ae.Fields["clusters"] == "" || ae.Hint != "hint 403 1" {
+		t.Errorf("%+v", ae)
+	}
+	if got := ae.Error(); got != "API returned 403: may not name cluster x\nhint 403 1" {
+		t.Errorf("Error() = %q", got)
+	}
+	ae = ServiceStatusError(resp(401, "unauthorized"), nil).(*APIError)
+	if ae.Message != "unauthorized" || ae.Hint != "" {
+		t.Errorf("%+v", ae)
 	}
 }

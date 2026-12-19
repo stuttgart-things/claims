@@ -158,6 +158,9 @@ func (e *APIError) Error() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "API returned %d: %s", e.Status, e.Message)
 	for _, name := range e.FieldNames() {
+		if strings.Contains(e.Message, e.Fields[name]) {
+			continue // the service often says the same in error and fields
+		}
 		fmt.Fprintf(&b, "\n  %s: %s", name, e.Fields[name])
 	}
 	if e.Hint != "" {
@@ -180,9 +183,19 @@ func (e *APIError) FieldNames() []string {
 // stderr through).
 var ansiRE = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
-// StatusError is the error for an unexpected status of a service that answers
-// like claim-machinery-api ({"error", "fields"}), e.g. machinery-order-service.
-func StatusError(resp *http.Response) error { return statusError(resp) }
+// ServiceStatusError is the error for an unexpected status of a service
+// that answers like claim-machinery-api ({"error", "fields"}) but is not
+// it, e.g. machinery-order-service: the body is parsed for every status,
+// 401/403 included, and the hint is hint(status, fields) (claims#166).
+func ServiceStatusError(resp *http.Response, hint func(status int, fields map[string]string) string) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	e := &APIError{Status: resp.StatusCode, Message: string(bytes.TrimSpace(body))}
+	e.parse(body)
+	if hint != nil {
+		e.Hint = hint(e.Status, e.Fields)
+	}
+	return e
+}
 
 // statusError builds the error for a non-200 response. 401/403 responses get
 // a hint naming the auth settings (CLAIM_API_TOKEN / CLAIM_API_OIDC_*) and
@@ -197,6 +210,13 @@ func statusError(resp *http.Response) error {
 	if e.Hint != "" {
 		return e
 	}
+	e.parse(body)
+	return e
+}
+
+// parse takes Message and Fields from a JSON body {"error", "fields"};
+// other bodies stay as they are.
+func (e *APIError) parse(body []byte) {
 	var parsed struct {
 		Error  string            `json:"error"`
 		Fields map[string]string `json:"fields"`
@@ -210,5 +230,4 @@ func statusError(resp *http.Response) error {
 		e.Message = strings.TrimSpace(strings.Join(lines, "\n"))
 		e.Fields = parsed.Fields
 	}
-	return e
 }

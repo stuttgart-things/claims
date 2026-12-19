@@ -270,6 +270,27 @@ func StatusHint(statusCode int) string {
 	}
 }
 
+// OrderServiceHint is StatusHint for machinery-order-service (claims#166).
+// Its 403 says why in its own words, a refused parameter in fields, so the
+// hint only points at where the rules are; claim-machinery-api's roles and
+// owners are not the reason there. The login is the same, so 401 names the
+// same settings.
+func OrderServiceHint(statusCode int, fields map[string]string) string {
+	switch statusCode {
+	case http.StatusUnauthorized:
+		return fmt.Sprintf("machinery-order-service requires authentication (or rejected the token): "+
+			"run `claims login`, or set %s (--api-token) or the OIDC client credentials %s, %s, %s and optionally %s",
+			EnvToken, EnvOIDCTokenURL, EnvOIDCClientID, EnvOIDCClientSecret, EnvOIDCScope)
+	case http.StatusForbidden:
+		if len(fields) > 0 {
+			return "`claims clusters` shows the management clusters' rules (who may name which clusters, auto-merge)"
+		}
+		return "`claims clusters` shows the management clusters' rules, `claims whoami` your roles and groups"
+	default:
+		return ""
+	}
+}
+
 func splitScopes(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool {
 		return r == ' ' || r == ',' || r == '\t' || r == '\n'

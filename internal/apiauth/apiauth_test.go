@@ -264,3 +264,18 @@ func TestStatusHint(t *testing.T) {
 		t.Error("expected no hint for 500")
 	}
 }
+
+func TestOrderServiceHint(t *testing.T) {
+	if h := apiauth.OrderServiceHint(http.StatusUnauthorized, nil); !strings.Contains(h, "machinery-order-service") || !strings.Contains(h, "claims login") {
+		t.Errorf("401: %q", h)
+	}
+	for _, fields := range []map[string]string{nil, {"clusters": "no"}} {
+		h := apiauth.OrderServiceHint(http.StatusForbidden, fields)
+		if strings.Contains(h, "claim-machinery-api") || strings.Contains(h, "owner") || !strings.Contains(h, "claims clusters") {
+			t.Errorf("403 %v: %q", fields, h)
+		}
+	}
+	if apiauth.OrderServiceHint(http.StatusBadRequest, map[string]string{"x": "y"}) != "" {
+		t.Error("hint for 400")
+	}
+}
