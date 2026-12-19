@@ -41,6 +41,8 @@ type fakeOrderService struct {
 	listItems   []map[string]any
 	listQueries []string
 	listStatus  int // non-zero: GET /orders answers this status
+
+	msgQueries []string // GET /messages (mcp_test.go)
 }
 
 // vmCatalog is the vm template as the order service's catalog serves it:
@@ -255,6 +257,22 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "OrderList", "items": items})
+	})
+	mux.HandleFunc("GET /api/v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.msgQueries = append(f.msgQueries, r.URL.RawQuery)
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{
+			"id": "ord-7-2", "orderId": "ord-7", "recipient": "user:default/jane", "phase": "Ready",
+			"title": "vm web is ready", "text": "ssh web", "time": "2026-12-19T10:05:00Z"}}})
+	})
+	mux.HandleFunc("POST /api/v1/messages/{id}/read", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") != "ord-7-2" {
+			w.WriteHeader(404)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "message not found"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "ord-7-2", "orderId": "ord-7", "phase": "Ready", "title": "vm web is ready", "read": true})
 	})
 	mux.HandleFunc("GET /api/v1/orders/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if id := r.PathValue("id"); strings.HasPrefix(id, "c-") {
