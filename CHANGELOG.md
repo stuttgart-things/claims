@@ -1,3 +1,10 @@
+# [0.39.0](https://github.com/stuttgart-things/claims/compare/v0.38.0...v0.39.0) (2026-12-19)
+
+
+### Features
+
+* **mcp:** order after the person confirms, inbox tools ([#158](https://github.com/stuttgart-things/claims/issues/158)) ([#172](https://github.com/stuttgart-things/claims/issues/172)) ([84d92d9](https://github.com/stuttgart-things/claims/commit/84d92d96830cbd92ae432541e67d8198894075fc)), closes [#171](https://github.com/stuttgart-things/claims/issues/171) [#170](https://github.com/stuttgart-things/claims/issues/170) [#159](https://github.com/stuttgart-things/claims/issues/159) [#73](https://github.com/stuttgart-things/claims/issues/73)
+
 # [0.38.0](https://github.com/stuttgart-things/claims/compare/v0.37.2...v0.38.0) (2026-12-19)
 
 
