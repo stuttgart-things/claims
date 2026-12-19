@@ -57,7 +57,7 @@ func init() {
 	encryptCmd.Flags().StringVar(&encryptSecretName, "name", "", "Secret name")
 	encryptCmd.Flags().StringVar(&encryptNamespace, "namespace", "", "Secret namespace")
 	encryptCmd.Flags().StringVarP(&encryptParamsFile, "params-file", "f", "", "YAML/JSON file with parameters")
-	encryptCmd.Flags().StringSliceVarP(&encryptInlineParams, "param", "p", nil, "Inline param (key=value, repeatable)")
+	encryptCmd.Flags().StringArrayVarP(&encryptInlineParams, "param", "p", nil, "Inline param (key=value, repeatable; commas stay in the value)")
 	encryptCmd.Flags().StringVarP(&encryptOutputDir, "output-dir", "o", ".", "Output directory for encrypted file")
 	encryptCmd.Flags().StringVar(&encryptFilenamePat, "filename-pattern", "{{.name}}-secret.enc.yaml", "Pattern for output filename")
 	encryptCmd.Flags().BoolVar(&encryptDryRun, "dry-run", false, "Show encrypted output without writing files")

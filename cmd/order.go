@@ -1296,7 +1296,7 @@ func init() {
 	f.StringVar(&orderCluster, "cluster", "", "Management cluster (list them: claims clusters)")
 	f.StringVar(&orderReason, "reason", "", "Why, shown in the pull request")
 	f.BoolVar(&orderAutoMerge, "auto-merge", false, "Let the service merge the pull request once its checks pass (only where a rule of the cluster allows it; see claims clusters)")
-	f.StringSliceVarP(&orderParams, "param", "p", nil, "Parameter key=value (repeatable)")
+	f.StringArrayVarP(&orderParams, "param", "p", nil, "Parameter key=value (repeatable; commas stay in the value: -p clusters=a,b)")
 	f.StringVarP(&orderParamsFile, "params-file", "f", "", "YAML/JSON file with template and parameters")
 	f.BoolVar(&orderWait, "wait", false, "Wait until the order is Ready (or fails); PROpen waits for a merge")
 	f.DurationVar(&orderWaitTimeout, "timeout", 60*time.Minute, "How long --wait waits")

@@ -598,3 +598,31 @@ func TestOrdersGetAddressNotReady(t *testing.T) {
 		t.Errorf("get:\n%s", out.String())
 	}
 }
+
+// -p keeps commas in the value (claims#168): -p clusters=a,b is one
+// parameter clusters with both clusters, as for render (#83), and for
+// encrypt.
+func TestParamFlagKeepsCommas(t *testing.T) {
+	f := setupOrderTest(t)
+	if err := orderCmd.ParseFlags([]string{"-p", "name=demo", "-p", "clusters=apps-dev,oidc-test1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(orderParams) != 2 || orderParams[1] != "clusters=apps-dev,oidc-test1" {
+		t.Fatalf("order -p: %q", orderParams)
+	}
+	orderCluster = "mc-a"
+	if err := runOrder(&bytes.Buffer{}, []string{"vm"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.created[0]["parameters"].(map[string]any)["clusters"]; got != "apps-dev,oidc-test1" {
+		t.Errorf("clusters sent as %#v", got)
+	}
+
+	t.Cleanup(func() { encryptInlineParams = nil })
+	if err := encryptCmd.ParseFlags([]string{"-p", "clusters=a,b"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(encryptInlineParams) != 1 || encryptInlineParams[0] != "clusters=a,b" {
+		t.Errorf("encrypt -p: %q", encryptInlineParams)
+	}
+}

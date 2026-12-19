@@ -88,6 +88,7 @@ claims templates native-vm-labul-proxmox           # its parameters as your role
 claims clusters                                    # where can it go?
 claims order native-vm-labul-proxmox --cluster machinery-labul \
   -p name=demo -p size=small --reason "test VM"    # -> order ID, phase Ordered
+                                                   # -p is one parameter each; a comma stays in the value (-p clusters=apps-dev,oidc-test1)
 claims status demo --watch                         # PROpen (waits for an approval or a merge) ... Ready; a line per phase and per new message
 claims status                                      # where do my orders stand?
 claims orders list                                 # yours and your teams'
@@ -211,7 +212,7 @@ claims render [flags]
 | `--api-oidc-client-secret` | | OIDC client secret (default: `$CLAIM_API_OIDC_CLIENT_SECRET`) |
 | `--api-oidc-scope` | | OIDC scope(s), space- or comma-separated (default: `$CLAIM_API_OIDC_SCOPE`) |
 | `--templates` | `-t` | Templates to render (comma-separated or repeated) |
-| `--params` | `-p` | Parameters as key=value pairs (comma-separated or repeated) |
+| `--params` | `-p` | Parameter as key=value, repeat for more; commas stay in the value (`-p clusters=a,b`) |
 | `--params-file` | `-f` | YAML file with templates and parameters for batch rendering |
 | `--output-dir` | `-o` | Output directory for rendered files (default: `/tmp`) |
 | `--dry-run` | | Print output without writing files |
