@@ -1,3 +1,15 @@
+# [0.38.0](https://github.com/stuttgart-things/claims/compare/v0.37.2...v0.38.0) (2026-12-19)
+
+
+### Bug Fixes
+
+* **order:** never send the parameters the order service sets ([#159](https://github.com/stuttgart-things/claims/issues/159)) ([#170](https://github.com/stuttgart-things/claims/issues/170)) ([4cc2d0f](https://github.com/stuttgart-things/claims/commit/4cc2d0fcbac8c929859f834fae0e31f2d9124632)), closes [#158](https://github.com/stuttgart-things/claims/issues/158)
+
+
+### Features
+
+* **mcp:** claims mcp, a read-only local MCP server ([#158](https://github.com/stuttgart-things/claims/issues/158)) ([#171](https://github.com/stuttgart-things/claims/issues/171)) ([2726a5a](https://github.com/stuttgart-things/claims/commit/2726a5a390ab8ef352104a158cdca054b934f482)), closes [#159](https://github.com/stuttgart-things/claims/issues/159)
+
 ## [0.37.2](https://github.com/stuttgart-things/claims/compare/v0.37.1...v0.37.2) (2026-12-19)
 
 
