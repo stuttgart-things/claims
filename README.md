@@ -85,7 +85,7 @@ error naming the flag ([ADR 0001](docs/adr/0001-interactive-and-programmatic.md)
 ```bash
 claims templates                                   # what can I order, and where?
 claims templates native-vm-labul-proxmox           # its parameters as your role sees them
-claims clusters                                    # where can it go?
+claims clusters                                    # where can it go? kinds, auto-merge and target cluster rules
 claims order native-vm-labul-proxmox --cluster machinery-labul \
   -p name=demo -p size=small --reason "test VM"    # -> order ID, phase Ordered
                                                    # -p is one parameter each; a comma stays in the value (-p clusters=apps-dev,oidc-test1)

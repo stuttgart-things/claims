@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stuttgart-things/claims/internal/apiauth"
 	"github.com/stuttgart-things/claims/internal/templates"
 )
 
@@ -279,6 +280,53 @@ type Cluster struct {
 	OrdersPath string `json:"ordersPath,omitempty"`
 	// AutoMerge says who may order with --auto-merge on this cluster.
 	AutoMerge *AutoMerge `json:"autoMerge,omitempty"`
+	// AllowedKinds are the XR kinds the cluster takes; empty = every kind
+	// (claims#141).
+	AllowedKinds []string `json:"allowedKinds,omitempty"`
+	// TargetClusters says who may name which clusters in an order's
+	// cluster parameters; nil or no rules = only admins (claims#167).
+	TargetClusters *TargetClusters `json:"targetClusters,omitempty"`
+	// Raw is the cluster as the service sent it (for -o json).
+	Raw json.RawMessage `json:"-"`
+}
+
+// TargetClusters are a cluster's rules for the clusters an order may name
+// (machinery-order-service#106).
+type TargetClusters struct {
+	// Parameters name clusters; empty = [clusters].
+	Parameters []string            `json:"parameters,omitempty"`
+	Rules      []TargetClusterRule `json:"rules,omitempty"`
+}
+
+// Params are the parameters that name clusters, [clusters] by default.
+func (t *TargetClusters) Params() []string {
+	if t == nil || len(t.Parameters) == 0 {
+		return []string{"clusters"}
+	}
+	return t.Parameters
+}
+
+// TargetClusterRule lets some users and groups name some clusters.
+type TargetClusterRule struct {
+	Name      string   `json:"name"`
+	Users     []string `json:"users,omitempty"`
+	Groups    []string `json:"groups,omitempty"`
+	Clusters  []string `json:"clusters"`
+	Templates []string `json:"templates,omitempty"`
+}
+
+// String is the rule in one line, e.g.
+// "abnahme-106: user:default/mcfly; clusters apps-dev; templates minio-bucket".
+func (r TargetClusterRule) String() string {
+	who := strings.Join(append(append([]string{}, r.Users...), r.Groups...), ", ")
+	if who == "" {
+		who = "nobody"
+	}
+	parts := []string{who, "clusters " + strings.Join(r.Clusters, ", ")}
+	if len(r.Templates) > 0 {
+		parts = append(parts, "templates "+strings.Join(r.Templates, ", "))
+	}
+	return r.Name + ": " + strings.Join(parts, "; ")
 }
 
 // AutoMerge are a cluster's auto-merge rules.
@@ -345,7 +393,7 @@ func (c *Client) do(method, path string, body any, want int) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != want {
-		return nil, templates.StatusError(resp)
+		return nil, templates.ServiceStatusError(resp, apiauth.OrderServiceHint)
 	}
 	var buf bytes.Buffer
 	if _, err := buf.ReadFrom(resp.Body); err != nil {
@@ -507,12 +555,20 @@ func (c *Client) Clusters() ([]Cluster, error) {
 		return nil, err
 	}
 	var list struct {
-		Items []Cluster `json:"items"`
+		Items []json.RawMessage `json:"items"`
 	}
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return nil, fmt.Errorf("decode clusters: %w", err)
 	}
-	return list.Items, nil
+	out := make([]Cluster, 0, len(list.Items))
+	for _, item := range list.Items {
+		c := Cluster{Raw: append(json.RawMessage(nil), item...)}
+		if err := json.Unmarshal(item, &c); err != nil {
+			return nil, fmt.Errorf("decode clusters: %w", err)
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 func asAPIError(err error, target **templates.APIError) bool {
