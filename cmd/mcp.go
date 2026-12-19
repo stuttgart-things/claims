@@ -2,8 +2,15 @@ package cmd
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -19,9 +26,10 @@ import (
 // orders with the login of the person who runs it. The service decides what
 // that person may see; claims mcp adds no rules of its own.
 //
-// This first stage only reads. Ordering (with a confirmation the server asks
-// for itself, MCP elicitation) and the inbox follow; cancel, teardown and
-// dismiss after that.
+// A model only ever drafts an order: the order tool asks the person itself
+// (MCP elicitation) before anything is sent, unless --confirm=client hands
+// that to the client's tool approval. No auto-merge. Cancel, teardown and
+// dismiss follow after the acceptance of order.
 //
 // stdout belongs to the MCP protocol: nothing else may be written there.
 // Warnings go to stderr (warnOut).
@@ -38,16 +46,29 @@ service's template catalog and follow your orders, with your login:
 The agent sees exactly what you see (role profile, orderRoles, your orders).
 Log in first with claims login; the server refreshes the token itself.
 
-Tools: list_templates, get_template, list_clusters, list_orders, get_order.
-This version only reads; it never orders, cancels or tears anything down.`,
+Tools: list_templates, get_template, list_clusters, list_orders, get_order,
+order, list_messages, mark_message_read.
+
+order asks you itself before anything is sent (MCP elicitation): the agent
+drafts, you confirm. A client that cannot ask (no elicitation) gets a refusal,
+unless you start the server with --confirm=client, which leaves the
+confirmation to the client's tool approval. The order only opens a pull
+request, never with auto-merge. Cancel, teardown and dismiss are not offered.`,
 	Args: cobra.NoArgs,
 	RunE: func(c *cobra.Command, _ []string) error {
+		if mcpConfirm != "server" && mcpConfirm != "client" {
+			return usagef("--confirm must be server or client, not %q", mcpConfirm)
+		}
 		return runMCP(c.Context(), &mcp.StdioTransport{})
 	},
 }
 
+// mcpConfirm is --confirm: "server" (elicitation) or "client".
+var mcpConfirm = "server"
+
 func init() {
 	addOrderServiceFlags(mcpCmd)
+	mcpCmd.Flags().StringVar(&mcpConfirm, "confirm", "server", "who confirms an order: server (asks you via MCP elicitation) or client (the client's tool approval)")
 	rootCmd.AddCommand(mcpCmd)
 }
 
@@ -55,12 +76,13 @@ func runMCP(ctx context.Context, t mcp.Transport) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return newMCPServer(resolveOrderService).Run(ctx, t)
+	return newMCPServer(resolveOrderService, mcpConfirm == "client").Run(ctx, t)
 }
 
 // newMCPServer registers the tools. resolve is called per tool call, so a
 // claims login after the start takes effect without a restart.
-func newMCPServer(resolve func() (*orderService, error)) *mcp.Server {
+// clientConfirms leaves the confirmation of an order to the client.
+func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "claims", Version: version}, nil)
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 
@@ -168,7 +190,196 @@ func newMCPServer(resolve func() (*orderService, error)) *mcp.Server {
 		return nil, mcpOrderFrom(o), nil
 	})
 
+	no := false
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "order",
+		Description: "Order a template on a management cluster. Opens a pull request that a person merges; never auto-merges. " +
+			"Before anything is sent the person is asked to confirm the order (template, cluster, parameters, reason). " +
+			"Call get_template first: pass only its parameters, never order_id, management_cluster, source_path, environment_config or requested_by. " +
+			"Ask the person for values you cannot derive instead of guessing.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &no},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in mcpOrderRequest) (*mcp.CallToolResult, mcpOrderSummary, error) {
+		svc, err := resolve()
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		create, summary, err := mcpPrepareOrder(svc, in)
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		if !clientConfirms {
+			ask, err := mcpConfirmOrder(req, create, summary)
+			if ask != nil || err != nil {
+				return ask, mcpOrderSummary{}, err
+			}
+		}
+		o, err := svc.client.Create(create)
+		if err != nil {
+			return nil, mcpOrderSummary{}, refusedOrder(create, err)
+		}
+		return nil, mcpOrderSummaryFrom(o), nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "list_messages",
+		Description: "List the person's inbox of order messages (PR open, Ready, Failed, teardown, ...), newest first.",
+		Annotations: ro,
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpMessagesInput) (*mcp.CallToolResult, mcpMessageList, error) {
+		svc, err := resolve()
+		if err != nil {
+			return nil, mcpMessageList{}, err
+		}
+		ms, err := svc.client.Messages(in.View, in.Unread)
+		if err != nil {
+			return nil, mcpMessageList{}, err
+		}
+		if ms == nil {
+			ms = []orders.Message{}
+		}
+		return nil, mcpMessageList{Messages: ms}, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "mark_message_read",
+		Description: "Mark one inbox message read for the person.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &no, IdempotentHint: true},
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpMessageInput) (*mcp.CallToolResult, orders.Message, error) {
+		svc, err := resolve()
+		if err != nil {
+			return nil, orders.Message{}, err
+		}
+		m, err := svc.client.MarkRead(in.ID)
+		if err != nil {
+			return nil, orders.Message{}, err
+		}
+		return nil, *m, nil
+	})
+
 	return s
+}
+
+// mcpPrepareOrder checks an order against the person's catalog entry, the
+// same checks as claims order --non-interactive and stricter: the template
+// must be in the catalog, every required parameter given, the cluster one
+// that takes it. It returns the request and the text the person confirms.
+func mcpPrepareOrder(svc *orderService, in mcpOrderRequest) (orders.CreateRequest, string, error) {
+	req := orders.CreateRequest{Template: in.Template, ManagementCluster: in.ManagementCluster, Reason: strings.TrimSpace(in.Reason)}
+	if req.Template == "" {
+		return req, "", fmt.Errorf("template is required (list_templates)")
+	}
+	if req.Reason == "" {
+		return req, "", fmt.Errorf("reason is required: what the order is for, in the person's words (shown in the pull request)")
+	}
+	p := in.Parameters
+	if p == nil {
+		p = map[string]any{}
+	}
+	if err := refuseServiceParams(p); err != nil {
+		return req, "", fmt.Errorf("%s", strings.ReplaceAll(err.Error(), "--cluster", "management_cluster of the order tool"))
+	}
+	ct, err := svc.catalog.Template(req.Template)
+	if err != nil {
+		return req, "", err
+	}
+	tmpl := &ct.Template
+	if len(tmpl.Spec.Secrets) > 0 {
+		return req, "", fmt.Errorf("template %s has secrets, which are encrypted on the person's machine: it cannot be ordered here (claims render --create-pr)", req.Template)
+	}
+	names := ct.ClusterNames()
+	switch {
+	case req.ManagementCluster == "" && len(names) == 1:
+		req.ManagementCluster = names[0]
+	case req.ManagementCluster == "":
+		return req, "", fmt.Errorf("management_cluster is required: one of %s", strings.Join(names, ", "))
+	case !slices.Contains(names, req.ManagementCluster):
+		return req, "", fmt.Errorf("template %s cannot be ordered on %s by this person; it can on: %s", req.Template, req.ManagementCluster, strings.Join(names, ", "))
+	}
+	known := map[string]bool{}
+	for _, prm := range tmpl.Spec.Parameters {
+		known[prm.Name] = true
+	}
+	for k := range p {
+		if !known[k] {
+			return req, "", fmt.Errorf("template %s has no parameter %s (get_template)", req.Template, k)
+		}
+	}
+	if missing := missingRequired(tmpl, withFixed(tmpl, p)); len(missing) > 0 {
+		return req, "", fmt.Errorf("missing required parameters: %s (ask the person; get_template shows what is allowed)", strings.Join(missing, ", "))
+	}
+	req.Parameters = orders.WithoutServiceParams(dropInactiveAsServer(tmpl, p))
+	return req, mcpOrderText(req), nil
+}
+
+// mcpOrderText is what the person confirms.
+func mcpOrderText(req orders.CreateRequest) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Order %s on %s?\n\nReason: %s\n", req.Template, req.ManagementCluster, req.Reason)
+	keys := make([]string, 0, len(req.Parameters))
+	for k := range req.Parameters {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if len(keys) > 0 {
+		b.WriteString("Parameters:\n")
+	}
+	for _, k := range keys {
+		fmt.Fprintf(&b, "  %s: %v\n", k, req.Parameters[k])
+	}
+	b.WriteString("\nThis opens a pull request; it is built once someone merges it.")
+	return b.String()
+}
+
+// errNotConfirmed is the answer when the person does not confirm.
+var errNotConfirmed = errors.New("the person did not confirm the order; nothing was ordered")
+
+// confirmKey signs the request state of a confirmation; per process, so a
+// state is only good for this server.
+var confirmKey = func() []byte {
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		panic(err)
+	}
+	return k
+}()
+
+// confirmState binds a confirmation to exactly the request it showed.
+func confirmState(create orders.CreateRequest) string {
+	raw, _ := json.Marshal(create) // maps marshal with sorted keys
+	m := hmac.New(sha256.New, confirmKey)
+	m.Write(raw)
+	return "confirm-order:" + hex.EncodeToString(m.Sum(nil))
+}
+
+// mcpConfirmOrder asks the person through the client (a form elicitation
+// without fields: accept or decline) in the multi round-trip style
+// (SEP-2322): the first call returns the question (ask), the client asks the
+// person and calls again with the answer; the SDK does the same round trip
+// itself for clients on older protocol versions. The answer only counts for
+// the request it was asked for (request state, HMAC). (nil, nil) = go on.
+// A client without elicitation cannot ask, so the order is refused.
+func mcpConfirmOrder(req *mcp.CallToolRequest, create orders.CreateRequest, text string) (*mcp.CallToolResult, error) {
+	if ip := req.Session.InitializeParams(); ip == nil || ip.Capabilities == nil || ip.Capabilities.Elicitation == nil {
+		return nil, errors.New("this MCP client cannot ask the person to confirm an order (no elicitation support); nothing was ordered. " +
+			"The person can order with claims order, or restart the server with claims mcp --confirm=client to rely on the client's tool approval")
+	}
+	state := confirmState(create)
+	answer, answered := req.Params.InputResponses["confirm"]
+	if !answered {
+		return &mcp.CallToolResult{
+			InputRequests: mcp.InputRequestMap{"confirm": &mcp.ElicitParams{
+				Message:         text,
+				RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			}},
+			RequestState: state,
+		}, nil
+	}
+	if !hmac.Equal([]byte(req.Params.RequestState), []byte(state)) {
+		return nil, errors.New("the confirmation does not match this order (it was given for other values); nothing was ordered")
+	}
+	if r, ok := answer.(*mcp.ElicitResult); !ok || r.Action != "accept" {
+		return nil, errNotConfirmed
+	}
+	return nil, nil
 }
 
 // Tool inputs.
@@ -182,6 +393,26 @@ type mcpListInput struct {
 	Phase            string `json:"phase,omitempty" jsonschema:"only orders in this phase, e.g. PROpen, Ready, Failed"`
 	Cluster          string `json:"cluster,omitempty" jsonschema:"only orders on this management cluster"`
 	IncludeDismissed bool   `json:"include_dismissed,omitempty" jsonschema:"also list dismissed orders"`
+}
+
+type mcpOrderRequest struct {
+	Template          string         `json:"template" jsonschema:"the template name (list_templates)"`
+	ManagementCluster string         `json:"management_cluster,omitempty" jsonschema:"the management cluster (get_template lists those that take the template); may be left out when there is only one"`
+	Parameters        map[string]any `json:"parameters,omitempty" jsonschema:"the template's parameters (get_template), name to value"`
+	Reason            string         `json:"reason" jsonschema:"what the order is for, in the person's words; shown in the pull request"`
+}
+
+type mcpMessagesInput struct {
+	View   string `json:"view,omitempty" jsonschema:"mine (default), group or all (admins)"`
+	Unread bool   `json:"unread,omitempty" jsonschema:"only messages not read yet"`
+}
+
+type mcpMessageInput struct {
+	ID string `json:"id" jsonschema:"the message ID (list_messages)"`
+}
+
+type mcpMessageList struct {
+	Messages []orders.Message `json:"messages"`
 }
 
 type mcpOrderInput struct {
