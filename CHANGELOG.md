@@ -1,3 +1,10 @@
+## [0.37.2](https://github.com/stuttgart-things/claims/compare/v0.37.1...v0.37.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **order:** order service 403 hint, -p commas, target clusters in claims clusters ([#166](https://github.com/stuttgart-things/claims/issues/166), [#167](https://github.com/stuttgart-things/claims/issues/167), [#168](https://github.com/stuttgart-things/claims/issues/168)) ([#169](https://github.com/stuttgart-things/claims/issues/169)) ([7d89a18](https://github.com/stuttgart-things/claims/commit/7d89a18dae7a8d91d325bed96344653c17ae26c9)), closes [machinery-order-service#106](https://github.com/machinery-order-service/issues/106) [#83](https://github.com/stuttgart-things/claims/issues/83) [#141](https://github.com/stuttgart-things/claims/issues/141) [#141](https://github.com/stuttgart-things/claims/issues/141) [#141](https://github.com/stuttgart-things/claims/issues/141)
+
 ## [0.37.1](https://github.com/stuttgart-things/claims/compare/v0.37.0...v0.37.1) (2026-12-16)
 
 
