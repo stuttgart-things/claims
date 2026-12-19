@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stuttgart-things/claims/internal/orders"
 	"github.com/stuttgart-things/claims/internal/templates"
 )
 
@@ -696,5 +697,31 @@ func TestClustersKindsAndTargetClusters(t *testing.T) {
 	}
 	if list[1]["futureField"] != "kept" || list[1]["targetClusters"] == nil || list[1]["allowedKinds"] == nil {
 		t.Errorf("json does not pass the service's fields through: %v", list[1])
+	}
+}
+
+// Service-set parameters never reach the order service (claims#159): -p
+// refuses them with a usage error, and the form's template defaults for
+// hidden ones (management_cluster) are dropped before the POST.
+func TestOrderServiceParams(t *testing.T) {
+	f := setupOrderTest(t)
+	orderCluster, orderParams = "mc-a", []string{"name=demo", "management_cluster=mc-b"}
+	err := runOrder(&bytes.Buffer{}, []string{"vm"})
+	if err == nil || exitCode(err) != exitCodeUsage || !strings.Contains(err.Error(), "management_cluster") || !strings.Contains(err.Error(), "--cluster") {
+		t.Fatalf("err %v (exit %d)", err, exitCode(err))
+	}
+	if len(f.created) != 0 {
+		t.Fatalf("ordered despite a service parameter: %v", f.created)
+	}
+
+	tmpl := &templates.ClaimTemplate{Spec: templates.ClaimTemplateSpec{Parameters: []templates.Parameter{
+		{Name: "name", Type: "string"},
+		{Name: "management_cluster", Type: "string", Hidden: true, Default: "mc-default"},
+		{Name: "order_id", Type: "string", Hidden: true, Default: "x"},
+	}}}
+	form := newParamForm(tmpl, map[string]any{"name": "demo"})
+	got := orders.WithoutServiceParams(form.result())
+	if len(got) != 1 || got["name"] != "demo" {
+		t.Errorf("form sends %v", got)
 	}
 }

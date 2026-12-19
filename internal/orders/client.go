@@ -18,6 +18,34 @@ import (
 	"github.com/stuttgart-things/claims/internal/templates"
 )
 
+// ServiceParams are the parameters machinery-order-service sets itself
+// (its intake.Reserved, plus requested_by from the login). The service
+// refuses an order that carries one of them ("parameter management_cluster
+// is set by the service"), so claims never sends them: the form drops their
+// template defaults, and -p/-f refuse them (claims#159).
+var ServiceParams = []string{"order_id", "management_cluster", "source_path", "environment_config", "requested_by"}
+
+// WithoutServiceParams returns p without the ServiceParams.
+func WithoutServiceParams(p map[string]any) map[string]any {
+	out := make(map[string]any, len(p))
+	for k, v := range p {
+		if !IsServiceParam(k) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// IsServiceParam reports whether name is one of the ServiceParams.
+func IsServiceParam(name string) bool {
+	for _, s := range ServiceParams {
+		if s == name {
+			return true
+		}
+	}
+	return false
+}
+
 // Client talks to one machinery-order-service.
 type Client struct {
 	BaseURL    string

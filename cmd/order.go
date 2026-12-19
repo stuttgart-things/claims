@@ -494,6 +494,9 @@ func runOrder(out io.Writer, args []string) error {
 		return usagef("-p: %v", err)
 	}
 	p = params.MergeParams(p, inline)
+	if err := refuseServiceParams(p); err != nil {
+		return err
+	}
 
 	// The template from the order service's catalog: the caller's effective
 	// schema (role profile applied) and the clusters that take it.
@@ -553,7 +556,9 @@ func runOrder(out io.Writer, args []string) error {
 		}
 		p = dropInactiveAsServer(tmpl, p)
 	}
-	req.Parameters = p
+	// The form starts hidden parameters at their template defaults, the
+	// service-set ones included (management_cluster, ...): never send them.
+	req.Parameters = orders.WithoutServiceParams(p)
 
 	if interactive {
 		ok := true
@@ -707,6 +712,25 @@ func dropInactiveAsServer(t *templates.ClaimTemplate, p map[string]any) map[stri
 		}
 	}
 	return out
+}
+
+// refuseServiceParams is the usage error for a parameter given with -p or
+// -f that the order service sets itself (orders.ServiceParams).
+func refuseServiceParams(p map[string]any) error {
+	var set []string
+	for _, name := range orders.ServiceParams {
+		if _, ok := p[name]; ok {
+			set = append(set, name)
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	hint := ""
+	if _, ok := p["management_cluster"]; ok {
+		hint = "; choose the cluster with --cluster"
+	}
+	return usagef("parameter(s) %s are set by the order service, leave them out%s", strings.Join(set, ", "), hint)
 }
 
 // cannotOrder is the message for a template the catalog does not serve.
