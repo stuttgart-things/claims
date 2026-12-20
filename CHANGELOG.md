@@ -1,3 +1,10 @@
+## [0.39.1](https://github.com/stuttgart-things/claims/compare/v0.39.0...v0.39.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* show a role profile's pattern (claim-machinery-api[#208](https://github.com/stuttgart-things/claims/issues/208)) ([#174](https://github.com/stuttgart-things/claims/issues/174)) ([14c42c0](https://github.com/stuttgart-things/claims/commit/14c42c0f687e5aaace52bbd63db19ed44842b2a1))
+
 # [0.39.0](https://github.com/stuttgart-things/claims/compare/v0.38.0...v0.39.0) (2026-12-19)
 
 
