@@ -447,7 +447,8 @@ only when a rule of the cluster covers you, the template and the parameters
 
 --lifetime 7d asks for a lifetime: the service warns before it runs out,
 'claims orders extend' moves it later (up to the cluster's max), and then
-the service opens the teardown pull request. Without it the cluster's
+the service opens the teardown pull request, which a person always has to
+merge or approve (never auto-merged). Without it the cluster's
 default applies, if it has one (claims clusters, LIFETIME).
 
 The result is the order ID and its phase. Follow it with
