@@ -1,3 +1,10 @@
+## [0.40.1](https://github.com/stuttgart-things/claims/compare/v0.40.0...v0.40.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **orders:** extend shows the new expiry ([#175](https://github.com/stuttgart-things/claims/issues/175)) ([38068e2](https://github.com/stuttgart-things/claims/commit/38068e2cd4c8cc7d51270adf48588be4261d14ab)), closes [stuttgart-things/machinery-order-service#117](https://github.com/stuttgart-things/machinery-order-service/issues/117)
+
 # [0.40.0](https://github.com/stuttgart-things/claims/compare/v0.39.1...v0.40.0) (2026-12-20)
 
 
