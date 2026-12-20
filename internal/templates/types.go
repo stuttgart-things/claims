@@ -84,6 +84,12 @@ type Parameter struct {
 	// and Default is its value. The server ignores and replaces any other
 	// value a non-admin sends for it.
 	Fixed bool `json:"fixed,omitempty"`
+
+	// ProfilePattern is set in a caller's effective schema
+	// (claim-machinery-api#154) when the caller's role profile narrows a
+	// parameter that has a pattern of its own: both apply
+	// (claim-machinery-api#208).
+	ProfilePattern string `json:"profilePattern,omitempty"`
 }
 
 // Whoami is the caller as claim-machinery-api sees it
