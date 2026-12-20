@@ -300,3 +300,19 @@ func TestShowWhenText(t *testing.T) {
 		t.Errorf("Controllers = %v", got)
 	}
 }
+
+// A role profile's pattern applies in addition to the template's
+// (claim-machinery-api#208), as claim-machinery-api's CheckValue.
+func TestCheckProfilePattern(t *testing.T) {
+	p := templates.Parameter{Name: "name", Type: "string",
+		Pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", ProfilePattern: "^dev-"}
+	for v, want := range map[string]string{
+		"dev-web": "",
+		"web":     "does not match ^dev-",
+		"Dev-web": "does not match ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+	} {
+		if got := conditions.CheckValue(p, v, nil); got != want {
+			t.Errorf("CheckValue(%q) = %q, want %q", v, got, want)
+		}
+	}
+}

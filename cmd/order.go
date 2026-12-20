@@ -307,7 +307,7 @@ func printTemplate(out io.Writer, t *templates.ClaimTemplate, clusters []orders.
 		}
 		allowed := strings.Join(p.Enum, ", ")
 		if allowed == "" && p.Pattern != "" {
-			allowed = "pattern " + p.Pattern
+			allowed = "pattern " + patterns(p)
 		}
 		if p.Identity == "owner" && (len(p.AllowedOwners) > 0 || p.AnyOwner) {
 			allowed = strings.Join(p.AllowedOwners, ", ")

@@ -292,9 +292,12 @@ func CheckValue(p templates.Parameter, v any, values map[string]any) string {
 	if p.MaxLength != nil && n > *p.MaxLength {
 		return fmt.Sprintf("allows at most %d characters", *p.MaxLength)
 	}
-	if p.Pattern != "" {
-		if re, err := regexp.Compile(p.Pattern); err == nil && !re.MatchString(s) {
-			return fmt.Sprintf("does not match %s", p.Pattern)
+	for _, pat := range []string{p.Pattern, p.ProfilePattern} {
+		if pat == "" {
+			continue
+		}
+		if re, err := regexp.Compile(pat); err == nil && !re.MatchString(s) {
+			return fmt.Sprintf("does not match %s", pat)
 		}
 	}
 	return ""

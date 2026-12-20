@@ -201,8 +201,8 @@ func (f *paramForm) field(p templates.Parameter, fieldErr string) huh.Field {
 		title += " *"
 	}
 	description := p.Description
-	if p.Pattern != "" {
-		description += fmt.Sprintf(" (pattern: %s)", p.Pattern)
+	if pats := patterns(p); pats != "" {
+		description += fmt.Sprintf(" (pattern: %s)", pats)
 	}
 	description = strings.TrimSpace(description)
 	if fieldErr != "" {
@@ -548,4 +548,17 @@ func fitToTerminal(groups []*huh.Group) {
 		need := lipgloss.Height(g.Content()) + 2
 		g.WithHeight(min(need, h-2))
 	}
+}
+
+// patterns is the parameter's pattern, and its role profile's pattern when
+// the caller's effective schema has one (claim-machinery-api#208): a value
+// must match both.
+func patterns(p templates.Parameter) string {
+	if p.ProfilePattern == "" {
+		return p.Pattern
+	}
+	if p.Pattern == "" {
+		return p.ProfilePattern
+	}
+	return p.Pattern + " and " + p.ProfilePattern
 }

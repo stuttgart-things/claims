@@ -115,7 +115,7 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "get_template",
 		Description: "Show one template's parameters as the logged-in person may fill them (role profile applied) and the management clusters that take it. " +
-			"Parameters the service or the role profile sets are not listed.",
+			"Parameters the service or the role profile sets are not listed. A value must match pattern and, where given, profilePattern (the person's role limit).",
 		Annotations: ro,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpNameInput) (*mcp.CallToolResult, mcpTemplate, error) {
 		svc, err := resolve()
@@ -449,16 +449,19 @@ type mcpTemplateList struct {
 }
 
 type mcpParameter struct {
-	Name        string              `json:"name"`
-	Title       string              `json:"title,omitempty"`
-	Description string              `json:"description,omitempty"`
-	Type        string              `json:"type"`
-	Required    bool                `json:"required,omitempty"`
-	Default     any                 `json:"default,omitempty"`
-	Enum        []string            `json:"enum,omitempty"`
-	Multiselect bool                `json:"multiselect,omitempty"`
-	Pattern     string              `json:"pattern,omitempty"`
-	ShowWhen    map[string][]string `json:"showWhen,omitempty"`
+	Name        string   `json:"name"`
+	Title       string   `json:"title,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Type        string   `json:"type"`
+	Required    bool     `json:"required,omitempty"`
+	Default     any      `json:"default,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+	Multiselect bool     `json:"multiselect,omitempty"`
+	Pattern     string   `json:"pattern,omitempty"`
+	// ProfilePattern is the person's role profile's pattern; a value must
+	// match it and pattern (claim-machinery-api#208).
+	ProfilePattern string              `json:"profilePattern,omitempty"`
+	ShowWhen       map[string][]string `json:"showWhen,omitempty"`
 	// AllowedOwners are what an owner parameter may be set to (empty =
 	// the orderer).
 	AllowedOwners []string `json:"allowedOwners,omitempty"`
@@ -508,7 +511,7 @@ func mcpParameterFrom(p templates.Parameter) mcpParameter {
 	m := mcpParameter{
 		Name: p.Name, Title: p.Title, Description: p.Description, Type: p.Type,
 		Required: p.Required, Default: p.Default, Enum: p.Enum, Multiselect: p.Multiselect,
-		Pattern: p.Pattern, ShowWhen: p.ShowWhen,
+		Pattern: p.Pattern, ProfilePattern: p.ProfilePattern, ShowWhen: p.ShowWhen,
 	}
 	if p.Identity == "owner" {
 		m.AllowedOwners = p.AllowedOwners
