@@ -1,3 +1,10 @@
+# [0.40.0](https://github.com/stuttgart-things/claims/compare/v0.39.1...v0.40.0) (2026-12-20)
+
+
+### Features
+
+* **orders:** order lifetime: --lifetime, orders extend, expiry ([#173](https://github.com/stuttgart-things/claims/issues/173)) ([4336805](https://github.com/stuttgart-things/claims/commit/43368054a833e49406b0fb4b0fd90e198500d802))
+
 ## [0.39.1](https://github.com/stuttgart-things/claims/compare/v0.39.0...v0.39.1) (2026-12-20)
 
 
