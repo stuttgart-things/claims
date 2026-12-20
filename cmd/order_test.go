@@ -201,7 +201,9 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 			"metadata": map[string]any{"name": r.PathValue("id")},
 			"spec": map[string]any{"lifetime": map[string]any{"requested": "168h0m0s", "source": "default", "expiresAt": exp,
 				"limit": "2027-01-18T10:00:00Z", "extensions": []any{map[string]any{"by": "user:default/pat", "at": exp, "to": exp}}}},
-			"status": map[string]any{"phase": "TeardownPROpen", "expiresAt": exp},
+			// status.expiresAt is still the old expiry: the controller has
+			// not run since the extension (#117).
+			"status": map[string]any{"phase": "TeardownPROpen", "expiresAt": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)},
 		})
 	})
 	mux.HandleFunc("GET /api/v1/orders/ord-am", func(w http.ResponseWriter, r *http.Request) {
@@ -809,10 +811,13 @@ func TestOrderLifetime(t *testing.T) {
 	if len(f.extends) != 2 || f.extends[0]["lifetime"] != "40d" || len(f.extends[1]) != 0 {
 		t.Errorf("requests %v", f.extends)
 	}
-	for _, want := range []string{"Order ord-lt extended: expires ", "(in 6d)", "until 2027-01-18T10:00:00Z at the latest", "closes its teardown pull request"} {
+	for _, want := range []string{"Order ord-lt extended: expires ", "(in 7d)", "until 2027-01-18T10:00:00Z at the latest", "closes its teardown pull request"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in:\n%s", want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), "ran out") {
+		t.Errorf("the stale status.expiresAt was shown:\n%s", out.String())
 	}
 
 	out.Reset()

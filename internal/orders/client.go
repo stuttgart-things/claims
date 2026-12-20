@@ -106,6 +106,8 @@ type Order struct {
 		Cancel    bool `json:"cancel,omitempty"`
 		AutoMerge *struct {
 			Rule string `json:"rule"`
+			// ExpiresAt is the auto-merge rule's maxLifetime from the intake.
+			ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 		} `json:"autoMerge,omitempty"`
 		// Decision is the approval decision (machinery-order-service ADR 0007).
 		Decision *Decision `json:"decision,omitempty"`
@@ -213,15 +215,25 @@ type LifetimePolicy struct {
 	} `json:"rules,omitempty"`
 }
 
-// ExpiresAt is when o runs out: status.expiresAt, else its lifetime's.
+// ExpiresAt is when o runs out: the earlier of its lifetime and its
+// auto-merge rule's maxLifetime, as the service computes it. Both are in
+// the spec, so the answer of an extend already has the new expiry;
+// status.expiresAt follows only once the controller ran (#117). Without
+// either (an older service) status.expiresAt.
 func (o *Order) ExpiresAt() *time.Time {
-	if o.Status.ExpiresAt != nil {
+	var e *time.Time
+	if lt := o.Spec.Lifetime; lt != nil && !lt.ExpiresAt.IsZero() {
+		t := lt.ExpiresAt
+		e = &t
+	}
+	if am := o.Spec.AutoMerge; am != nil && am.ExpiresAt != nil && (e == nil || am.ExpiresAt.Before(*e)) {
+		t := *am.ExpiresAt
+		e = &t
+	}
+	if e == nil {
 		return o.Status.ExpiresAt
 	}
-	if lt := o.Spec.Lifetime; lt != nil {
-		return &lt.ExpiresAt
-	}
-	return nil
+	return e
 }
 
 // Usage is an order's usage text: Markdown, never secrets. Text joins the

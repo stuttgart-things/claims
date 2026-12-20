@@ -95,17 +95,19 @@ func expiresShort(o *orders.Order) string {
 	return inText(*e)
 }
 
+// inText rounds to the nearest unit, so a 7d order reads "in 7d" right
+// after the intake, not "in 6d" (#117).
 func inText(t time.Time) string {
 	d := time.Until(t)
 	switch {
 	case d <= 0:
 		return "ran out"
 	case d < time.Hour:
-		return fmt.Sprintf("in %dm", int(d.Minutes()))
+		return fmt.Sprintf("in %dm", max(1, int(d.Round(time.Minute).Minutes())))
 	case d < 48*time.Hour:
-		return fmt.Sprintf("in %dh", int(d.Hours()))
+		return fmt.Sprintf("in %dh", int(d.Round(time.Hour).Hours()))
 	}
-	return fmt.Sprintf("in %dd", int(d.Hours()/24))
+	return fmt.Sprintf("in %dd", int(d.Round(24*time.Hour).Hours()/24))
 }
 
 // durText writes a Go duration as the service sends it (168h0m0s) in days
