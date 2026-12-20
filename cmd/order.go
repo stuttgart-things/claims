@@ -379,7 +379,7 @@ func runClusters(out io.Writer) error {
 		return writeJSON(out, raws)
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "NAME\tLAB\tTAKES ORDERS\tKINDS\tAUTO-MERGE\tTARGET CLUSTERS\tORDERS PATH")
+	_, _ = fmt.Fprintln(tw, "NAME\tLAB\tTAKES ORDERS\tKINDS\tAUTO-MERGE\tTARGET CLUSTERS\tLIFETIME\tORDERS PATH")
 	var rules, targets []string
 	for _, c := range cs {
 		takes := "yes"
@@ -404,7 +404,7 @@ func runClusters(out io.Writer) error {
 				targets = append(targets, "  "+c.Name+"  "+r.String())
 			}
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", c.Name, c.Lab, takes, kinds, am, tc, c.OrdersPath)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", c.Name, c.Lab, takes, kinds, am, tc, policyText(c.Lifetime), c.OrdersPath)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -445,6 +445,12 @@ service to merge it itself once its checks pass; the service allows that
 only when a rule of the cluster covers you, the template and the parameters
 (claims clusters shows the rules), and refuses the order otherwise.
 
+--lifetime 7d asks for a lifetime: the service warns before it runs out,
+'claims orders extend' moves it later (up to the cluster's max), and then
+the service opens the teardown pull request, which a person always has to
+merge or approve (never auto-merged). Without it the cluster's
+default applies, if it has one (claims clusters, LIFETIME).
+
 The result is the order ID and its phase. Follow it with
 'claims orders watch <id>', or pass --wait.`,
 	Example: `  claims order                                   # interactive
@@ -468,7 +474,7 @@ func runOrder(out io.Writer, args []string) error {
 	if err != nil {
 		return err
 	}
-	req := orders.CreateRequest{ManagementCluster: orderCluster, Reason: orderReason, AutoMerge: orderAutoMerge}
+	req := orders.CreateRequest{ManagementCluster: orderCluster, Reason: orderReason, AutoMerge: orderAutoMerge, Lifetime: strings.TrimSpace(orderLifetime)}
 	if len(args) == 1 {
 		req.Template = args[0]
 	}
@@ -565,6 +571,9 @@ func runOrder(out io.Writer, args []string) error {
 		summary := fmt.Sprintf("%s on %s with %d parameter(s)", req.Template, req.ManagementCluster, len(p))
 		if req.AutoMerge {
 			summary += ", auto-merge"
+		}
+		if req.Lifetime != "" {
+			summary += ", lifetime " + req.Lifetime
 		}
 		if err := huh.NewConfirm().Title("Order " + summary + "?").Affirmative("Order").Negative("Cancel").Value(&ok).Run(); err != nil {
 			return err
@@ -821,7 +830,7 @@ var ordersCmd = &cobra.Command{
 	Short:   "Follow orders placed through machinery-order-service (list, get, watch, cancel, teardown, approve)",
 	Long: `Follow orders: list the ones you may see (yours and your teams'),
 show one, watch it until it is Ready (or fails), cancel it before the merge,
-tear it down after the merge.
+tear it down after the merge, extend its lifetime (extend).
 
 Platform engineers approve or reject orders waiting in PROpen (pending,
 approve, reject); the service merges or closes the pull request.
@@ -838,7 +847,8 @@ fleet repo deletes the object) and Deleted.`,
   claims orders pending
   claims orders approve ord-0123456789ab --comment "ok"
   claims orders reject ord-0123456789ab --reason "wrong size"
-  claims orders teardown ord-0123456789ab --reason "test done" --auto-merge --wait`,
+  claims orders teardown ord-0123456789ab --reason "test done" --auto-merge --wait
+  claims orders extend ord-0123456789ab --by 7d`,
 }
 
 var ordersListCmd = &cobra.Command{
@@ -881,10 +891,10 @@ func writeOrderList(out io.Writer, list []*orders.Order) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "ID\tTEMPLATE\tCLUSTER\tPHASE\tAGE\tREQUESTED BY\tPR")
+	_, _ = fmt.Fprintln(tw, "ID\tTEMPLATE\tCLUSTER\tPHASE\tAGE\tEXPIRES\tREQUESTED BY\tPR")
 	for _, o := range list {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", o.ID(), o.Spec.Template, o.Spec.Placement.ManagementCluster,
-			o.Phase(), age(o.Metadata.CreationTimestamp), o.Spec.RequestedBy, listPR(o))
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", o.ID(), o.Spec.Template, o.Spec.Placement.ManagementCluster,
+			o.Phase(), age(o.Metadata.CreationTimestamp), expiresShort(o), o.Spec.RequestedBy, listPR(o))
 	}
 	return tw.Flush()
 }
@@ -1186,6 +1196,9 @@ func printOrderLine(out io.Writer, o *orders.Order) {
 	if am := o.Spec.AutoMerge; am != nil {
 		_, _ = fmt.Fprintf(out, "Auto-merge: the service merges the pull request once its checks pass (rule %s)\n", am.Rule)
 	}
+	if e := expiresText(o); e != "" {
+		_, _ = fmt.Fprintf(out, "Expires: %s; extend it with claims orders extend %s\n", e, o.ID())
+	}
 }
 
 func printOrder(out io.Writer, o *orders.Order) {
@@ -1205,6 +1218,8 @@ func printOrder(out io.Writer, o *orders.Order) {
 	if am := o.Spec.AutoMerge; am != nil {
 		row("Auto-merge", "yes, rule "+am.Rule)
 	}
+	row("Lifetime", lifetimeRow(o))
+	row("Expires", expiresText(o))
 	row("Pull request", o.PRURL())
 	row("Merged", shortSHA(o.MergeSHA()))
 	if f := o.Status.Flux; f != nil {

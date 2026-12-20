@@ -66,6 +66,9 @@ type CreateRequest struct {
 	// AutoMerge asks the service to merge the pull request once its checks
 	// pass; the service refuses (403) unless a rule of the cluster allows it.
 	AutoMerge bool `json:"autoMerge,omitempty"`
+	// Lifetime is how long the order lives, e.g. 7d (machinery-order-service
+	// #30); empty = the cluster's default, if any.
+	Lifetime string `json:"lifetime,omitempty"`
 }
 
 // Final phases: nothing more happens to the order without someone acting.
@@ -106,6 +109,8 @@ type Order struct {
 		} `json:"autoMerge,omitempty"`
 		// Decision is the approval decision (machinery-order-service ADR 0007).
 		Decision *Decision `json:"decision,omitempty"`
+		// Lifetime is the order's lifetime (machinery-order-service #30).
+		Lifetime *Lifetime `json:"lifetime,omitempty"`
 		Teardown *struct {
 			Attempt     int    `json:"attempt"`
 			RequestedBy string `json:"requestedBy,omitempty"`
@@ -159,7 +164,11 @@ type Order struct {
 			Phase   string    `json:"phase"`
 			Time    time.Time `json:"time"`
 			Message string    `json:"message,omitempty"`
+			Event   string    `json:"event,omitempty"`
 		} `json:"history,omitempty"`
+		// ExpiresAt is when the order runs out (its lifetime or its
+		// auto-merge rule's maxLifetime); nil when it does not.
+		ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
 		Conditions []struct {
 			Type    string `json:"type"`
 			Status  string `json:"status"`
@@ -172,6 +181,47 @@ type Order struct {
 	} `json:"status"`
 
 	Raw json.RawMessage `json:"-"`
+}
+
+// Lifetime is an order's lifetime (machinery-order-service #30, ADR 0008).
+type Lifetime struct {
+	// Requested is a Go duration as the service writes it (168h0m0s).
+	Requested  string     `json:"requested"`
+	Source     string     `json:"source,omitempty"`
+	Rule       string     `json:"rule,omitempty"`
+	ExpiresAt  time.Time  `json:"expiresAt"`
+	Limit      *time.Time `json:"limit,omitempty"`
+	Extensions []struct {
+		By string    `json:"by,omitempty"`
+		At time.Time `json:"at"`
+		To time.Time `json:"to"`
+	} `json:"extensions,omitempty"`
+}
+
+// LifetimePolicy is a cluster's lifetime policy; durations as Go durations.
+type LifetimePolicy struct {
+	Default    string `json:"default,omitempty"`
+	Max        string `json:"max,omitempty"`
+	WarnBefore string `json:"warnBefore,omitempty"`
+	Rules      []struct {
+		Name      string   `json:"name"`
+		Users     []string `json:"users,omitempty"`
+		Groups    []string `json:"groups,omitempty"`
+		Templates []string `json:"templates,omitempty"`
+		Default   string   `json:"default,omitempty"`
+		Max       string   `json:"max,omitempty"`
+	} `json:"rules,omitempty"`
+}
+
+// ExpiresAt is when o runs out: status.expiresAt, else its lifetime's.
+func (o *Order) ExpiresAt() *time.Time {
+	if o.Status.ExpiresAt != nil {
+		return o.Status.ExpiresAt
+	}
+	if lt := o.Spec.Lifetime; lt != nil {
+		return &lt.ExpiresAt
+	}
+	return nil
 }
 
 // Usage is an order's usage text: Markdown, never secrets. Text joins the
@@ -308,6 +358,9 @@ type Cluster struct {
 	OrdersPath string `json:"ordersPath,omitempty"`
 	// AutoMerge says who may order with --auto-merge on this cluster.
 	AutoMerge *AutoMerge `json:"autoMerge,omitempty"`
+	// Lifetime is how long orders live there (machinery-order-service #30);
+	// nil = no expiry.
+	Lifetime *LifetimePolicy `json:"lifetime,omitempty"`
 	// AllowedKinds are the XR kinds the cluster takes; empty = every kind
 	// (claims#141).
 	AllowedKinds []string `json:"allowedKinds,omitempty"`
@@ -522,6 +575,24 @@ type TeardownRequest struct {
 // delete-claim pull request (machinery-order-service ADR 0003).
 func (c *Client) Teardown(id string, req TeardownRequest) (*Order, error) {
 	raw, err := c.do(http.MethodPost, "/api/v1/orders/"+url.PathEscape(id)+"/teardown", req, http.StatusAccepted)
+	if err != nil {
+		return nil, err
+	}
+	return decodeOrder(raw)
+}
+
+// ExtendRequest is the body of POST /api/v1/orders/{id}/extend.
+type ExtendRequest struct {
+	// Lifetime is the new lifetime from now, e.g. 7d.
+	Lifetime string `json:"lifetime,omitempty"`
+	// Until is the new expiry instead.
+	Until *time.Time `json:"until,omitempty"`
+}
+
+// Extend moves the expiry of an order with a lifetime later; empty = by
+// the lifetime it was given, up to its limit (machinery-order-service #30).
+func (c *Client) Extend(id string, req ExtendRequest) (*Order, error) {
+	raw, err := c.do(http.MethodPost, "/api/v1/orders/"+url.PathEscape(id)+"/extend", req, http.StatusOK)
 	if err != nil {
 		return nil, err
 	}

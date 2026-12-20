@@ -98,7 +98,16 @@ claims orders pending                              # platform engineers: what ma
 claims orders approve ord-0123456789ab --comment "ok"         # the service merges the PR once green
 claims orders reject ord-0123456789ab --reason "wrong size"   # the service closes the PR, order Cancelled
 claims orders teardown ord-0123456789ab --reason "test done" --wait   # after the merge: delete-claim PR ... Deleted
+claims order native-vm-labul-proxmox --cluster machinery-labul \
+  -p name=demo -p size=small --lifetime 7d         # teardown PR after a week, a person approves it (default: the cluster's, see claims clusters)
+claims orders extend ord-0123456789ab --by 7d      # 7 more days from now, up to the cluster's max (--until <RFC 3339>)
 ```
+
+An order with a lifetime (machinery-order-service#30) is warned before it
+runs out; then the service opens its delete-claim pull request, which always
+waits for a human merge or an approval (never auto-merged). `claims orders extend` before or after that keeps
+it: the service closes that pull request again. `claims orders list` shows
+`EXPIRES`, `claims clusters` each cluster's default and max (`LIFETIME`).
 
 `claims status` is the entry point to follow orders: order, then
 `claims status <name> --watch`, then `claims orders teardown` when done.
