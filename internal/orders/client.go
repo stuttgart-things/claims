@@ -121,6 +121,20 @@ type Order struct {
 				Rule string `json:"rule"`
 			} `json:"autoMerge,omitempty"`
 		} `json:"teardown,omitempty"`
+		// Change is the latest change of the order (machinery-order-service
+		// #67, ADR 0009).
+		Change *ChangeSpec `json:"change,omitempty"`
+		// Rendered is what the intake rendered; Revisions what each change
+		// rendered. Only the parameters are read here.
+		Rendered *struct {
+			Parameters json.RawMessage `json:"parameters,omitempty"`
+		} `json:"rendered,omitempty"`
+		Revisions []struct {
+			Attempt  int `json:"attempt"`
+			Rendered struct {
+				Parameters json.RawMessage `json:"parameters,omitempty"`
+			} `json:"rendered"`
+		} `json:"revisions,omitempty"`
 	} `json:"spec"`
 	Status struct {
 		Phase    string `json:"phase,omitempty"`
@@ -156,7 +170,22 @@ type Order struct {
 				} `json:"pullRequest,omitempty"`
 			} `json:"delivery,omitempty"`
 		} `json:"teardown,omitempty"`
-		Live *struct {
+		// Change is the state of the latest change; Revision the change
+		// attempt in effect (0 = as ordered).
+		Change *struct {
+			Attempt   int    `json:"attempt"`
+			FromPhase string `json:"fromPhase,omitempty"`
+			Outcome   string `json:"outcome,omitempty"`
+			Delivery  *struct {
+				PullRequest *struct {
+					Number int    `json:"number"`
+					URL    string `json:"url"`
+					State  string `json:"state"`
+				} `json:"pullRequest,omitempty"`
+			} `json:"delivery,omitempty"`
+		} `json:"change,omitempty"`
+		Revision int `json:"revision,omitempty"`
+		Live     *struct {
 			Found         bool   `json:"found"`
 			Ready         bool   `json:"ready"`
 			StatusMessage string `json:"statusMessage,omitempty"`
@@ -309,6 +338,61 @@ func (o *Order) TearingDown() bool {
 	return o.Spec.Teardown != nil && o.TeardownOutcome() == ""
 }
 
+// ChangeSpec is spec.change of an order.
+type ChangeSpec struct {
+	Attempt     int             `json:"attempt"`
+	RequestedBy string          `json:"requestedBy,omitempty"`
+	Reason      string          `json:"reason,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	AutoMerge   *struct {
+		Rule string `json:"rule"`
+	} `json:"autoMerge,omitempty"`
+	Decision *Decision `json:"decision,omitempty"`
+}
+
+// ChangePRURL is the change pull request's URL, "" before there is one.
+func (o *Order) ChangePRURL() string {
+	if c := o.Status.Change; c != nil && c.Delivery != nil && c.Delivery.PullRequest != nil {
+		return c.Delivery.PullRequest.URL
+	}
+	return ""
+}
+
+// ChangeOutcome is the outcome of the latest change: "" while it runs or
+// when none was asked for, else Changed, Withdrawn or Failed.
+func (o *Order) ChangeOutcome() string {
+	c, st := o.Spec.Change, o.Status.Change
+	if c == nil || st == nil || st.Attempt != c.Attempt {
+		return ""
+	}
+	return st.Outcome
+}
+
+// Changing reports whether a change was asked for and has no outcome yet.
+func (o *Order) Changing() bool {
+	return o.Spec.Change != nil && o.ChangeOutcome() == ""
+}
+
+// CurrentParameters are the parameters the order is built with now: the
+// render of the change in effect, else the intake's render, else what the
+// orderer gave (older services).
+func (o *Order) CurrentParameters() map[string]any {
+	raw := o.Spec.Parameters
+	if r := o.Spec.Rendered; r != nil && len(r.Parameters) > 0 {
+		raw = r.Parameters
+	}
+	for _, rv := range o.Spec.Revisions {
+		if rv.Attempt == o.Status.Revision && o.Status.Revision > 0 && len(rv.Rendered.Parameters) > 0 {
+			raw = rv.Rendered.Parameters
+		}
+	}
+	p := map[string]any{}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p)
+	}
+	return p
+}
+
 // Name is the order's name parameter (spec.parameters.name), "" if none.
 func (o *Order) Name() string {
 	var p map[string]any
@@ -436,7 +520,7 @@ type AutoMergeRule struct {
 	Groups     []string            `json:"groups,omitempty"`
 	Templates  []string            `json:"templates,omitempty"`
 	Parameters map[string][]string `json:"parameters,omitempty"`
-	// Actions: order, teardown; empty = order only.
+	// Actions: order, teardown, change; empty = order only.
 	Actions []string `json:"actions,omitempty"`
 }
 
@@ -587,6 +671,26 @@ type TeardownRequest struct {
 // delete-claim pull request (machinery-order-service ADR 0003).
 func (c *Client) Teardown(id string, req TeardownRequest) (*Order, error) {
 	raw, err := c.do(http.MethodPost, "/api/v1/orders/"+url.PathEscape(id)+"/teardown", req, http.StatusAccepted)
+	if err != nil {
+		return nil, err
+	}
+	return decodeOrder(raw)
+}
+
+// ChangeRequest is the body of POST /api/v1/orders/{id}/change.
+type ChangeRequest struct {
+	// Parameters are only the parameters to change, name to new value.
+	Parameters map[string]any `json:"parameters"`
+	Reason     string         `json:"reason,omitempty"`
+	AutoMerge  bool           `json:"autoMerge,omitempty"`
+	// ResourceVersion, when set, must still be the order's (409 otherwise).
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+}
+
+// Change asks to change parameters of a Ready order: the service opens a
+// change-claim pull request (machinery-order-service ADR 0009).
+func (c *Client) Change(id string, req ChangeRequest) (*Order, error) {
+	raw, err := c.do(http.MethodPost, "/api/v1/orders/"+url.PathEscape(id)+"/change", req, http.StatusAccepted)
 	if err != nil {
 		return nil, err
 	}

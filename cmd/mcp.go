@@ -28,8 +28,9 @@ import (
 //
 // A model only ever drafts an order: the order tool asks the person itself
 // (MCP elicitation) before anything is sent, unless --confirm=client hands
-// that to the client's tool approval. No auto-merge. Cancel, teardown and
-// dismiss follow after the acceptance of order.
+// that to the client's tool approval. The same for change_order (a change of
+// a Ready order, machinery-order-service#67). No auto-merge. Cancel,
+// teardown and dismiss follow after the acceptance of order.
 //
 // stdout belongs to the MCP protocol: nothing else may be written there.
 // Warnings go to stderr (warnOut).
@@ -47,13 +48,13 @@ The agent sees exactly what you see (role profile, orderRoles, your orders).
 Log in first with claims login; the server refreshes the token itself.
 
 Tools: list_templates, get_template, list_clusters, list_orders, get_order,
-order, list_messages, mark_message_read.
+order, change_order, list_messages, mark_message_read.
 
-order asks you itself before anything is sent (MCP elicitation): the agent
-drafts, you confirm. A client that cannot ask (no elicitation) gets a refusal,
+order and change_order ask you themselves before anything is sent (MCP
+elicitation): the agent drafts, you confirm. A client that cannot ask (no elicitation) gets a refusal,
 unless you start the server with --confirm=client, which leaves the
-confirmation to the client's tool approval. The order only opens a pull
-request, never with auto-merge. Cancel, teardown and dismiss are not offered.`,
+confirmation to the client's tool approval. An order or a change only opens
+a pull request, never with auto-merge. Cancel, teardown and dismiss are not offered.`,
 	Args: cobra.NoArgs,
 	RunE: func(c *cobra.Command, _ []string) error {
 		if mcpConfirm != "server" && mcpConfirm != "client" {
@@ -221,6 +222,35 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name: "change_order",
+		Description: "Change parameters of a Ready order (e.g. a VM's size). Only parameters its template marks changeable " +
+			"(get_template: changeable) and only the ones that change. Opens a change-claim pull request that a person or an approver merges; never auto-merges. " +
+			"Before anything is sent the person is asked to confirm the change (current and new values, reason). Merging it may restart a VM.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &no},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in mcpChangeRequest) (*mcp.CallToolResult, mcpOrderSummary, error) {
+		svc, err := resolve()
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		change, text, err := mcpPrepareChange(svc, in)
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		if !clientConfirms {
+			ask, err := mcpAskConfirm(req, confirmState("change:"+in.ID, change), text, "a change", "nothing was changed",
+				"claims orders change", errChangeNotConfirmed)
+			if ask != nil || err != nil {
+				return ask, mcpOrderSummary{}, err
+			}
+		}
+		o, err := svc.client.Change(in.ID, change)
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		return nil, mcpOrderSummaryFrom(o), nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_messages",
 		Description: "List the person's inbox of order messages (PR open, Ready, Failed, teardown, ...), newest first.",
 		Annotations: ro,
@@ -310,6 +340,51 @@ func mcpPrepareOrder(svc *orderService, in mcpOrderRequest) (orders.CreateReques
 	return req, mcpOrderText(req), nil
 }
 
+// mcpPrepareChange checks a change against the order and its template
+// (as claims orders change does) and returns the request and the text the
+// person confirms. The request carries the order's resourceVersion, so a
+// confirmation is for the order as it was shown.
+func mcpPrepareChange(svc *orderService, in mcpChangeRequest) (orders.ChangeRequest, string, error) {
+	req := orders.ChangeRequest{Reason: strings.TrimSpace(in.Reason)}
+	if in.ID == "" {
+		return req, "", errors.New("id is required (list_orders)")
+	}
+	if req.Reason == "" {
+		return req, "", errors.New("reason is required: why the order changes, in the person's words (shown in the pull request)")
+	}
+	if len(in.Parameters) == 0 {
+		return req, "", errors.New("parameters: name at least one parameter to change (get_template shows the changeable ones)")
+	}
+	if err := refuseServiceParams(in.Parameters); err != nil {
+		return req, "", fmt.Errorf("%s", strings.ReplaceAll(err.Error(), "--cluster", "the order's management cluster"))
+	}
+	o, err := svc.client.Get(in.ID)
+	if err != nil {
+		return req, "", err
+	}
+	if o.Phase() != "Ready" {
+		return req, "", fmt.Errorf("order %s is %s: only a Ready order can be changed", in.ID, o.Phase())
+	}
+	ct, err := svc.catalog.Template(o.Spec.Template)
+	if err != nil {
+		return req, "", fmt.Errorf("reading template %s: %w", o.Spec.Template, err)
+	}
+	p := typedParams(&ct.Template, in.Parameters)
+	if err := checkChangeable(&ct.Template, p); err != nil {
+		return req, "", err
+	}
+	cur := o.CurrentParameters()
+	for k, v := range p {
+		if c, ok := cur[k]; ok && valueText(c) == valueText(v) {
+			return req, "", fmt.Errorf("%s is %v already", k, v)
+		}
+	}
+	req.Parameters, req.ResourceVersion = p, o.Metadata.ResourceVersion
+	text := fmt.Sprintf("Change order %s (%s on %s)?\n\n%s\n\nReason: %s\n\nThis opens a change-claim pull request; the change is applied once someone merges it (a VM may restart).",
+		in.ID, o.Spec.Template, o.Spec.Placement.ManagementCluster, changeSummary(cur, p), req.Reason)
+	return req, text, nil
+}
+
 // mcpOrderText is what the person confirms.
 func mcpOrderText(req orders.CreateRequest) string {
 	var b strings.Builder
@@ -332,6 +407,9 @@ func mcpOrderText(req orders.CreateRequest) string {
 // errNotConfirmed is the answer when the person does not confirm.
 var errNotConfirmed = errors.New("the person did not confirm the order; nothing was ordered")
 
+// errChangeNotConfirmed: the person did not confirm a change.
+var errChangeNotConfirmed = errors.New("the person did not confirm the change; nothing was changed")
+
 // confirmKey signs the request state of a confirmation; per process, so a
 // state is only good for this server.
 var confirmKey = func() []byte {
@@ -342,12 +420,14 @@ var confirmKey = func() []byte {
 	return k
 }()
 
-// confirmState binds a confirmation to exactly the request it showed.
-func confirmState(create orders.CreateRequest) string {
-	raw, _ := json.Marshal(create) // maps marshal with sorted keys
+// confirmState binds a confirmation to exactly the request it showed: kind
+// (order, change:<id>) and the request body.
+func confirmState(kind string, body any) string {
+	raw, _ := json.Marshal(body) // maps marshal with sorted keys
 	m := hmac.New(sha256.New, confirmKey)
+	m.Write([]byte(kind + "\n"))
 	m.Write(raw)
-	return "confirm-order:" + hex.EncodeToString(m.Sum(nil))
+	return "confirm-" + kind + ":" + hex.EncodeToString(m.Sum(nil))
 }
 
 // mcpConfirmOrder asks the person through the client (a form elicitation
@@ -358,11 +438,17 @@ func confirmState(create orders.CreateRequest) string {
 // the request it was asked for (request state, HMAC). (nil, nil) = go on.
 // A client without elicitation cannot ask, so the order is refused.
 func mcpConfirmOrder(req *mcp.CallToolRequest, create orders.CreateRequest, text string) (*mcp.CallToolResult, error) {
+	return mcpAskConfirm(req, confirmState("order", create), text, "an order", "nothing was ordered", "claims order", errNotConfirmed)
+}
+
+// mcpAskConfirm is mcpConfirmOrder for any request bound by state: what names
+// the request ("an order"), nothing what did not happen, cli the command
+// the person can use instead.
+func mcpAskConfirm(req *mcp.CallToolRequest, state, text, what, nothing, cli string, declined error) (*mcp.CallToolResult, error) {
 	if ip := req.Session.InitializeParams(); ip == nil || ip.Capabilities == nil || ip.Capabilities.Elicitation == nil {
-		return nil, errors.New("this MCP client cannot ask the person to confirm an order (no elicitation support); nothing was ordered. " +
-			"The person can order with claims order, or restart the server with claims mcp --confirm=client to rely on the client's tool approval")
+		return nil, fmt.Errorf("this MCP client cannot ask the person to confirm %s (no elicitation support); %s. "+
+			"The person can use %s, or restart the server with claims mcp --confirm=client to rely on the client's tool approval", what, nothing, cli)
 	}
-	state := confirmState(create)
 	answer, answered := req.Params.InputResponses["confirm"]
 	if !answered {
 		return &mcp.CallToolResult{
@@ -374,10 +460,10 @@ func mcpConfirmOrder(req *mcp.CallToolRequest, create orders.CreateRequest, text
 		}, nil
 	}
 	if !hmac.Equal([]byte(req.Params.RequestState), []byte(state)) {
-		return nil, errors.New("the confirmation does not match this order (it was given for other values); nothing was ordered")
+		return nil, fmt.Errorf("the confirmation does not match this request (it was given for other values); %s", nothing)
 	}
 	if r, ok := answer.(*mcp.ElicitResult); !ok || r.Action != "accept" {
-		return nil, errNotConfirmed
+		return nil, declined
 	}
 	return nil, nil
 }
@@ -400,6 +486,12 @@ type mcpOrderRequest struct {
 	ManagementCluster string         `json:"management_cluster,omitempty" jsonschema:"the management cluster (get_template lists those that take the template); may be left out when there is only one"`
 	Parameters        map[string]any `json:"parameters,omitempty" jsonschema:"the template's parameters (get_template), name to value"`
 	Reason            string         `json:"reason" jsonschema:"what the order is for, in the person's words; shown in the pull request"`
+}
+
+type mcpChangeRequest struct {
+	ID         string         `json:"id" jsonschema:"the order ID (ord-...); the order must be Ready"`
+	Parameters map[string]any `json:"parameters" jsonschema:"only the parameters to change, name to new value; only changeable ones (get_template)"`
+	Reason     string         `json:"reason" jsonschema:"why the order changes, in the person's words; shown in the pull request"`
 }
 
 type mcpMessagesInput struct {
@@ -465,6 +557,8 @@ type mcpParameter struct {
 	// AllowedOwners are what an owner parameter may be set to (empty =
 	// the orderer).
 	AllowedOwners []string `json:"allowedOwners,omitempty"`
+	// Changeable: change_order may change it after the order.
+	Changeable bool `json:"changeable,omitempty"`
 }
 
 type mcpTemplate struct {
@@ -512,6 +606,7 @@ func mcpParameterFrom(p templates.Parameter) mcpParameter {
 		Name: p.Name, Title: p.Title, Description: p.Description, Type: p.Type,
 		Required: p.Required, Default: p.Default, Enum: p.Enum, Multiselect: p.Multiselect,
 		Pattern: p.Pattern, ProfilePattern: p.ProfilePattern, ShowWhen: p.ShowWhen,
+		Changeable: p.Changeable,
 	}
 	if p.Identity == "owner" {
 		m.AllowedOwners = p.AllowedOwners
@@ -562,15 +657,31 @@ type mcpHistoryEntry struct {
 
 type mcpOrder struct {
 	mcpOrderSummary
-	Reason          string            `json:"reason,omitempty"`
-	Message         string            `json:"message,omitempty"`
-	Parameters      map[string]any    `json:"parameters,omitempty"`
-	XR              string            `json:"xr,omitempty"`
-	Address         string            `json:"address,omitempty"`
-	TeardownPR      string            `json:"teardownPullRequest,omitempty"`
-	TeardownOutcome string            `json:"teardownOutcome,omitempty"`
-	Usage           *orders.Usage     `json:"usage,omitempty"`
-	History         []mcpHistoryEntry `json:"history,omitempty"`
+	Reason          string         `json:"reason,omitempty"`
+	Message         string         `json:"message,omitempty"`
+	Parameters      map[string]any `json:"parameters,omitempty"`
+	XR              string         `json:"xr,omitempty"`
+	Address         string         `json:"address,omitempty"`
+	TeardownPR      string         `json:"teardownPullRequest,omitempty"`
+	TeardownOutcome string         `json:"teardownOutcome,omitempty"`
+	Usage           *orders.Usage  `json:"usage,omitempty"`
+	// CurrentParameters are the values the order is built with now (after
+	// its changes); Change is its latest change.
+	CurrentParameters map[string]any    `json:"currentParameters,omitempty"`
+	Change            *mcpChange        `json:"change,omitempty"`
+	History           []mcpHistoryEntry `json:"history,omitempty"`
+}
+
+// mcpChange is an order's latest change.
+type mcpChange struct {
+	Attempt     int            `json:"attempt"`
+	RequestedBy string         `json:"requestedBy,omitempty"`
+	Reason      string         `json:"reason,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+	PullRequest string         `json:"pullRequest,omitempty"`
+	Decision    string         `json:"decision,omitempty"`
+	// Outcome: "" while it runs, Changed, Withdrawn or Failed.
+	Outcome string `json:"outcome,omitempty"`
 }
 
 func mcpOrderFrom(o *orders.Order) mcpOrder {
@@ -585,6 +696,17 @@ func mcpOrderFrom(o *orders.Order) mcpOrder {
 	}
 	if k, n := o.XRKind(), o.XRName(); n != "" {
 		out.XR = strings.TrimPrefix(fmt.Sprintf("%s/%s", k, n), "/")
+	}
+	if cur := o.CurrentParameters(); len(cur) > 0 {
+		out.CurrentParameters = orders.WithoutServiceParams(cur)
+	}
+	if c := o.Spec.Change; c != nil {
+		mc := &mcpChange{Attempt: c.Attempt, RequestedBy: c.RequestedBy, Reason: c.Reason, PullRequest: o.ChangePRURL(), Outcome: o.ChangeOutcome()}
+		_ = json.Unmarshal(c.Parameters, &mc.Parameters)
+		if d := c.Decision; d != nil {
+			mc.Decision = d.Decision + " by " + d.By
+		}
+		out.Change = mc
 	}
 	for _, h := range o.Status.History {
 		out.History = append(out.History, mcpHistoryEntry{Phase: h.Phase, Time: h.Time, Message: h.Message})

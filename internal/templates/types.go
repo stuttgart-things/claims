@@ -68,6 +68,10 @@ type Parameter struct {
 	// enum as it is. See internal/conditions.
 	EnumWhen map[string]map[string][]string `json:"enumWhen,omitempty"`
 
+	// Changeable: an order may change it later (claim-machinery-api#207,
+	// machinery-order-service ADR 0009).
+	Changeable bool `json:"changeable,omitempty"`
+
 	// Identity binds the parameter to the orderer when the API has order
 	// auth on (claim-machinery-api#122): "user" or "owner".
 	Identity string `json:"identity,omitempty"`

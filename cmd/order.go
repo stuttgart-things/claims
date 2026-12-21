@@ -321,6 +321,13 @@ func printTemplate(out io.Writer, t *templates.ClaimTemplate, clusters []orders.
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.Name, req, def, allowed, showWhenText(p.ShowWhen))
 	}
 	_ = tw.Flush()
+	if cs := changeableParams(t); len(cs) > 0 {
+		names := make([]string, 0, len(cs))
+		for _, c := range cs {
+			names = append(names, c.Name)
+		}
+		_, _ = fmt.Fprintf(out, "\nChangeable after the order: %s (claims orders change <id> -p name=value)\n", strings.Join(names, ", "))
+	}
 	_, _ = fmt.Fprintf(out, "\nOrder it: claims order %s --cluster <name> -p key=value ... (clusters: claims clusters)\n", t.Metadata.Name)
 	return nil
 }
@@ -827,10 +834,11 @@ func pickCluster(cs []orders.CatalogCluster) (string, error) {
 var ordersCmd = &cobra.Command{
 	Use:     "orders",
 	GroupID: groupClaims,
-	Short:   "Follow orders placed through machinery-order-service (list, get, watch, cancel, teardown, approve)",
+	Short:   "Follow orders placed through machinery-order-service (list, get, watch, cancel, teardown, change, approve)",
 	Long: `Follow orders: list the ones you may see (yours and your teams'),
 show one, watch it until it is Ready (or fails), cancel it before the merge,
-tear it down after the merge, extend its lifetime (extend).
+tear it down after the merge, change parameters of a Ready order (change),
+extend its lifetime (extend).
 
 Platform engineers approve or reject orders waiting in PROpen (pending,
 approve, reject); the service merges or closes the pull request.
@@ -839,7 +847,9 @@ Phases: Ordered, PROpen (pull request open, waits for an approval or a merge), M
 Applied, Building, Ready; or Cancelled, Failed (Dismissed once someone
 closed it). A teardown goes on with
 TeardownPROpen (delete-claim pull request open), TearingDown (merged, the
-fleet repo deletes the object) and Deleted.`,
+fleet repo deletes the object) and Deleted. A change goes ChangePROpen
+(change-claim pull request open), Changing (merged, Flux applies it) and
+Ready again.`,
 	Example: `  claims orders list
   claims orders get ord-0123456789ab
   claims orders watch ord-0123456789ab
@@ -848,6 +858,7 @@ fleet repo deletes the object) and Deleted.`,
   claims orders approve ord-0123456789ab --comment "ok"
   claims orders reject ord-0123456789ab --reason "wrong size"
   claims orders teardown ord-0123456789ab --reason "test done" --auto-merge --wait
+  claims orders change ord-0123456789ab -p size=large --reason "more memory"
   claims orders extend ord-0123456789ab --by 7d`,
 }
 
@@ -899,11 +910,16 @@ func writeOrderList(out io.Writer, list []*orders.Order) error {
 	return tw.Flush()
 }
 
-// listPR is the pull request an order waits on: the teardown's while it
-// is open (TeardownPROpen), else the order's.
+// listPR is the pull request an order waits on: the teardown's or the
+// change's while it is open, else the order's.
 func listPR(o *orders.Order) string {
-	if o.Phase() == "TeardownPROpen" {
+	switch o.Phase() {
+	case "TeardownPROpen":
 		if u := o.TeardownPRURL(); u != "" {
+			return u
+		}
+	case "ChangePROpen", "Changing":
+		if u := o.ChangePRURL(); u != "" {
 			return u
 		}
 	}
@@ -1006,6 +1022,9 @@ func watchOrder(out io.Writer, c *orders.Client, id, until string, timeout, inte
 					} else {
 						line += "  " + o.TeardownPRURL() + " (waits for a merge; merging deletes the object)"
 					}
+				}
+				if ph == "ChangePROpen" && ph != last && o.ChangePRURL() != "" {
+					line += "  " + o.ChangePRURL() + " (change pull request)"
 				}
 				if ph == "Ready" && o.Address() != "" {
 					line += "  address " + o.Address()
@@ -1244,6 +1263,11 @@ func printOrder(out io.Writer, o *orders.Order) {
 		row("Teardown", td)
 		row("Teardown reason", t.Reason)
 		row("Teardown PR", o.TeardownPRURL())
+	}
+	if c := o.Spec.Change; c != nil {
+		row("Change", changeRow(o))
+		row("Change reason", c.Reason)
+		row("Change PR", o.ChangePRURL())
 	}
 	row("Address", addressRow(o))
 	row("Created", o.Metadata.CreationTimestamp.UTC().Format(time.RFC3339))

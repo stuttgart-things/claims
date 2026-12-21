@@ -28,6 +28,8 @@ type fakeOrderService struct {
 	tdGets    int
 	teardowns []map[string]any
 	extends   []map[string]any
+	changes   []map[string]any
+	chGets    int
 
 	// contract knobs (TestOrderContract)
 	catalogStatus int           // non-zero: the catalog answers this status (-1: 200, not JSON)
@@ -53,7 +55,7 @@ func vmCatalog() map[string]any {
 		"metadata": map[string]any{"name": "vm", "title": "A VM"},
 		"spec": map[string]any{"type": "vm", "parameters": []any{
 			map[string]any{"name": "name", "type": "string", "required": true},
-			map[string]any{"name": "size", "type": "string", "required": true, "default": "small", "enum": []string{"small", "large"}},
+			map[string]any{"name": "size", "type": "string", "required": true, "default": "small", "enum": []string{"small", "large"}, "changeable": true},
 			map[string]any{"name": "disk", "type": "string", "showWhen": map[string]any{"size": []string{"large"}}},
 			map[string]any{"name": "lab", "type": "string", "hidden": true, "fixed": true, "default": "lab-a", "enum": []string{"lab-a"}},
 			map[string]any{"name": "owner", "type": "string", "identity": "owner",
@@ -227,6 +229,59 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 				"conditions": []any{map[string]any{"type": "AutoMerge", "status": "Unknown", "reason": "Waiting", "message": "403 Resource not accessible by integration"}}},
 		})
 	})
+	// ord-ch: a change that goes through; ord-cw: one that is rejected.
+	mux.HandleFunc("POST /api/v1/orders/{id}/change", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.changes = append(f.changes, body)
+		f.mu.Unlock()
+		ch := map[string]any{"attempt": 2, "requestedBy": "user:default/persona", "reason": body["reason"], "parameters": body["parameters"]}
+		if body["autoMerge"] == true {
+			ch["autoMerge"] = map[string]any{"rule": "resize"}
+		}
+		w.WriteHeader(202)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"metadata": map[string]any{"name": r.PathValue("id")},
+			"spec":     map[string]any{"template": "vm", "change": ch},
+			"status":   map[string]any{"phase": "Ready"},
+		})
+	})
+	for _, id := range []string{"ord-ch", "ord-cw"} {
+		mux.HandleFunc("GET /api/v1/orders/"+id, func(w http.ResponseWriter, r *http.Request) {
+			f.mu.Lock()
+			n := 0
+			if len(f.changes) > 0 {
+				f.chGets++
+				n = f.chGets
+			}
+			f.mu.Unlock()
+			type step struct{ phase, outcome, msg string }
+			steps := []step{{"ChangePROpen", "", "change pull request https://example.com/pr/12"},
+				{"Changing", "", "change merged"}, {"Ready", "Changed", "changed: NativeVsphereVM web-vm is Ready"}}
+			if id == "ord-cw" {
+				steps = []step{{"ChangePROpen", "", "change pull request https://example.com/pr/12"},
+					{"Ready", "Withdrawn", "change rejected by user:default/pe: too big; change pull request closed"}}
+			}
+			spec := map[string]any{"template": "vm", "parameters": map[string]any{"name": "web", "size": "small"},
+				"rendered":  map[string]any{"parameters": map[string]any{"name": "web", "size": "small", "owner": "group:default/ai-personas"}},
+				"revisions": []any{map[string]any{"attempt": 1, "rendered": map[string]any{"parameters": map[string]any{"name": "web", "size": "medium"}}}}}
+			status := map[string]any{"phase": "Ready", "revision": 1}
+			if n > 0 {
+				st := steps[min(n-1, len(steps)-1)]
+				ch := map[string]any{"attempt": 2, "requestedBy": "user:default/persona", "reason": "more memory",
+					"parameters": map[string]any{"size": "large"}}
+				if id == "ord-ch" {
+					ch["autoMerge"] = map[string]any{"rule": "resize"}
+				}
+				spec["change"] = ch
+				status = map[string]any{"phase": st.phase, "message": st.msg, "revision": 1,
+					"change": map[string]any{"attempt": 2, "outcome": st.outcome,
+						"delivery": map[string]any{"pullRequest": map[string]any{"number": 12, "url": "https://example.com/pr/12"}}}}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"name": id, "resourceVersion": "42"}, "spec": spec, "status": status})
+		})
+	}
 	// ord-td: a teardown that goes through; ord-wd: one that is withdrawn.
 	mux.HandleFunc("POST /api/v1/orders/{id}/teardown", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -384,6 +439,7 @@ func setupOrderTest(t *testing.T) *fakeOrderService {
 		orderWait, orderNonInter, outputFlag = false, true, "table"
 		orderWaitTimeout, watchInterval, watchUntil = time.Minute, time.Millisecond, ""
 		teardownReason, teardownAutoMerge, teardownWait, teardownTimeout = "", false, false, time.Minute
+		orderChangeParams, orderChangeReason, orderChangeAutoMerge, orderChangeWait, orderChangeTimeout = nil, "", false, false, time.Minute
 		statusAll, statusWatch = false, false
 		ordersURLFlag, orderAPIURLFlag = "", ""
 		catalogTimeout = 15 * time.Second
