@@ -1,3 +1,10 @@
+## [0.42.1](https://github.com/stuttgart-things/claims/compare/v0.42.0...v0.42.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **orders:** withdrawn change shows no resize run, change_order answers with the change PR ([#178](https://github.com/stuttgart-things/claims/issues/178)) ([811df93](https://github.com/stuttgart-things/claims/commit/811df9360679b612fb0bf8fc1f6143c88c1fd4b6)), closes [machinery-order-service#67](https://github.com/machinery-order-service/issues/67) [stuttgart-things/machinery-order-service#122](https://github.com/stuttgart-things/machinery-order-service/issues/122)
+
 # [0.42.0](https://github.com/stuttgart-things/claims/compare/v0.41.0...v0.42.0) (2026-12-21)
 
 
