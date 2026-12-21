@@ -1,3 +1,10 @@
+# [0.42.0](https://github.com/stuttgart-things/claims/compare/v0.41.0...v0.42.0) (2026-12-21)
+
+
+### Features
+
+* **orders:** reboot window of a VM resize (--reboot, change_order reboot) ([#177](https://github.com/stuttgart-things/claims/issues/177)) ([ca23979](https://github.com/stuttgart-things/claims/commit/ca23979105f9c24891ae0a3bff9543879c8c5051)), closes [#176](https://github.com/stuttgart-things/claims/issues/176) [machinery-order-service#119](https://github.com/machinery-order-service/issues/119) [MOS#119](https://github.com/MOS/issues/119)
+
 # [0.41.0](https://github.com/stuttgart-things/claims/compare/v0.40.1...v0.41.0) (2026-12-21)
 
 
