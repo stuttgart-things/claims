@@ -183,6 +183,10 @@ type Order struct {
 					State  string `json:"state"`
 				} `json:"pullRequest,omitempty"`
 			} `json:"delivery,omitempty"`
+			// Run is the resize run file the change writes; RunNote why
+			// there is none although the size changes.
+			Run     string `json:"run,omitempty"`
+			RunNote string `json:"runNote,omitempty"`
 		} `json:"change,omitempty"`
 		Revision int `json:"revision,omitempty"`
 		Live     *struct {
@@ -348,7 +352,21 @@ type ChangeSpec struct {
 		Rule string `json:"rule"`
 	} `json:"autoMerge,omitempty"`
 	Decision *Decision `json:"decision,omitempty"`
+	// Run is the window of the VM resize run (machinery-order-service
+	// ADR 0009): when the new size is applied in the guest.
+	Run *ChangeRun `json:"run,omitempty"`
 }
+
+// ChangeRun is the window of a VM resize run; NotBefore and Expires are
+// unset with reboot none.
+type ChangeRun struct {
+	Reboot    string     `json:"reboot"`
+	NotBefore *time.Time `json:"notBefore,omitempty"`
+	Expires   *time.Time `json:"expires,omitempty"`
+}
+
+// Reboot modes of a resize run.
+var RebootModes = []string{"now", "evening", "at", "none"}
 
 // ChangePRURL is the change pull request's URL, "" before there is one.
 func (o *Order) ChangePRURL() string {
@@ -685,6 +703,18 @@ type ChangeRequest struct {
 	AutoMerge  bool           `json:"autoMerge,omitempty"`
 	// ResourceVersion, when set, must still be the order's (409 otherwise).
 	ResourceVersion string `json:"resourceVersion,omitempty"`
+	// Reboot is when a VM's new size is applied in the guest: now,
+	// evening (the service's default), at (from RebootAt) or none.
+	Reboot   string     `json:"reboot,omitempty"`
+	RebootAt *time.Time `json:"rebootAt,omitempty"`
+}
+
+// ResizeKinds are the kinds whose change brings a resize run.
+var ResizeKinds = map[string]bool{"NativeProxmoxVM": true, "NativeVsphereVM": true}
+
+// Resizable reports whether a change of o may bring a resize run.
+func (o *Order) Resizable() bool {
+	return o.Status.XRRef != nil && ResizeKinds[o.Status.XRRef.Kind]
 }
 
 // Change asks to change parameters of a Ready order: the service opens a

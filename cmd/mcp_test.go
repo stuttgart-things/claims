@@ -369,6 +369,7 @@ func TestMCPChangeOrder(t *testing.T) {
 		"service":      {map[string]any{"id": "ord-ch", "reason": "x", "parameters": map[string]any{"order_id": "x"}}, "set by the order service"},
 		"not ready":    {map[string]any{"id": "ord-building", "reason": "x", "parameters": map[string]any{"size": "large"}}, "only a Ready order"},
 		"no reason":    {map[string]any{"id": "ord-ch", "reason": " ", "parameters": map[string]any{"size": "large"}}, "reason is required"},
+		"bad reboot":   {map[string]any{"id": "ord-ch", "reason": "x", "parameters": map[string]any{"size": "large"}, "reboot": "later"}, "--reboot"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var o mcpOrderSummary
@@ -388,7 +389,7 @@ func TestMCPChangeOrder(t *testing.T) {
 	if len(f.changes) != 0 || len(asked) != 1 {
 		t.Fatalf("declined change sent (%d) or not asked (%d)", len(f.changes), len(asked))
 	}
-	for _, want := range []string{"Change order ord-ch (vm on", "size: medium -> large", "Reason: needs more memory", "may restart"} {
+	for _, want := range []string{"Change order ord-ch (vm on", "size: medium -> large", "Reason: needs more memory", "VM restarts and grows its filesystems this evening"} {
 		if !strings.Contains(asked[0], want) {
 			t.Errorf("confirmation lacks %q:\n%s", want, asked[0])
 		}
@@ -398,8 +399,19 @@ func TestMCPChangeOrder(t *testing.T) {
 		t.Fatal(msg)
 	}
 	got := f.changes[0]
-	if p := got["parameters"].(map[string]any); p["size"] != "large" || got["autoMerge"] != nil || got["resourceVersion"] != "42" || got["reason"] != "needs more memory" {
+	if p := got["parameters"].(map[string]any); p["size"] != "large" || got["autoMerge"] != nil || got["resourceVersion"] != "42" || got["reason"] != "needs more memory" || got["reboot"] != nil {
 		t.Errorf("request %v", got)
+	}
+	// reboot now: in the request and in what the person confirms
+	f.mu.Lock()
+	f.changes, f.chGets = nil, 0 // the fake's order is Ready again
+	f.mu.Unlock()
+	nowArgs := map[string]any{"id": "ord-ch", "reason": "needs more memory", "parameters": map[string]any{"size": "large"}, "reboot": "now"}
+	if msg := mcpCall(t, cs, "change_order", nowArgs, &o); msg != "" {
+		t.Fatal(msg)
+	}
+	if got := f.changes[len(f.changes)-1]; got["reboot"] != "now" || !strings.Contains(asked[len(asked)-1], "right after the merge") {
+		t.Errorf("reboot now: %v\n%s", got, asked[len(asked)-1])
 	}
 
 	// get_order shows what it is built with now and the change.

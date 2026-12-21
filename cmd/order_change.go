@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,8 @@ var (
 	orderChangeAutoMerge bool
 	orderChangeWait      bool
 	orderChangeTimeout   time.Duration
+	orderChangeReboot    string
+	orderChangeRebootAt  string
 )
 
 var ordersChangeCmd = &cobra.Command{
@@ -74,6 +77,10 @@ func runOrdersChange(out io.Writer, id string) error {
 		return usagef("-p: %v", err)
 	}
 	if err := refuseServiceParams(p); err != nil {
+		return err
+	}
+	reboot, rebootAt, err := rebootRequest(orderChangeReboot, orderChangeRebootAt)
+	if err != nil {
 		return err
 	}
 	interactive := interactiveMode()
@@ -118,6 +125,18 @@ func runOrdersChange(out io.Writer, id string) error {
 				return err
 			}
 		}
+		if o.Resizable() && reboot == "" {
+			reboot = "evening"
+			if err := huh.NewSelect[string]().Title("When should a new VM size reach the guest?").
+				Description("The resize run restarts the VM and grows its filesystems once Flux applied the change (--reboot at --reboot-at <time> for another time).").
+				Options(
+					huh.NewOption("This evening, 19:00-22:00 Europe/Berlin", "evening"),
+					huh.NewOption("Right after the merge", "now"),
+					huh.NewOption("Not at all: I restart the VM myself", "none"),
+				).Value(&reboot).Run(); err != nil {
+				return err
+			}
+		}
 		ok := false
 		title := "Change order " + id + ": " + changeSummary(current, p) + "?"
 		if orderChangeAutoMerge {
@@ -134,6 +153,7 @@ func runOrdersChange(out io.Writer, id string) error {
 	}
 	o, err = svc.client.Change(id, orders.ChangeRequest{
 		Parameters: p, Reason: strings.TrimSpace(orderChangeReason), AutoMerge: orderChangeAutoMerge, ResourceVersion: o.Metadata.ResourceVersion,
+		Reboot: reboot, RebootAt: rebootAt,
 	})
 	if err != nil {
 		return err
@@ -149,6 +169,9 @@ func runOrdersChange(out io.Writer, id string) error {
 			how = "the service merges it once its checks pass (rule " + c.AutoMerge.Rule + ")"
 		}
 		_, _ = fmt.Fprintf(out, "Change %d requested for %s (%s): a change-claim pull request follows, %s.\n", attempt, id, changeSummary(current, p), how)
+		if c := o.Spec.Change; c != nil && c.Run != nil {
+			_, _ = fmt.Fprintf(out, "Resize run: %s (only if the size changes).\n", runWindow(c.Run))
+		}
 	}
 	if orderChangeWait {
 		o, err = watchChange(out, svc.client, id, attempt, orderChangeTimeout, watchInterval, verbose)
@@ -393,5 +416,77 @@ func init() {
 	f.BoolVar(&orderChangeAutoMerge, "auto-merge", false, "Let the service merge the change pull request once its checks pass (orderer only, where a rule allows changes)")
 	f.BoolVar(&orderChangeWait, "wait", false, "Wait until the change is applied and the order is Ready again (or the change is withdrawn)")
 	f.DurationVar(&orderChangeTimeout, "timeout", 60*time.Minute, "How long --wait waits")
+	f.StringVar(&orderChangeReboot, "reboot", "", "VM resize: when the new size reaches the guest -- now, evening (the service's default, 19:00-22:00 Europe/Berlin), at or none")
+	f.StringVar(&orderChangeRebootAt, "reboot-at", "", "With --reboot at: start time, RFC 3339 or local 2006-01-02T15:04 (at most 30 days ahead)")
 	ordersCmd.AddCommand(ordersChangeCmd)
+}
+
+// rebootRequest checks --reboot/--reboot-at; --reboot-at alone means at.
+// The service checks the window itself (400).
+func rebootRequest(mode, at string) (string, *time.Time, error) {
+	mode = strings.TrimSpace(strings.ToLower(mode))
+	at = strings.TrimSpace(at)
+	if at != "" && mode == "" {
+		mode = "at"
+	}
+	if mode != "" && !slices.Contains(orders.RebootModes, mode) {
+		return "", nil, usagef("--reboot %q: one of %s", mode, strings.Join(orders.RebootModes, ", "))
+	}
+	if mode == "at" && at == "" {
+		return "", nil, usagef("--reboot at needs --reboot-at <time>")
+	}
+	if at == "" {
+		return mode, nil, nil
+	}
+	if mode != "at" {
+		return "", nil, usagef("--reboot-at only with --reboot at")
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04", "2006-01-02 15:04"} {
+		var t time.Time
+		var err error
+		if layout == time.RFC3339 {
+			t, err = time.Parse(layout, at)
+		} else {
+			t, err = time.ParseInLocation(layout, at, time.Local)
+		}
+		if err == nil {
+			return mode, &t, nil
+		}
+	}
+	return "", nil, usagef("--reboot-at %q: want RFC 3339 (2026-12-22T07:30:00+01:00) or local 2026-12-22T07:30", at)
+}
+
+// runWindow describes a resize run's window in local time.
+func runWindow(r *orders.ChangeRun) string {
+	if r == nil {
+		return ""
+	}
+	if r.Reboot == "none" || r.NotBefore == nil || r.Expires == nil {
+		return "none -- restart the VM and grow its filesystems yourself"
+	}
+	const f = "2006-01-02 15:04"
+	nb, ex := r.NotBefore.Local(), r.Expires.Local()
+	end := ex.Format(f)
+	if nb.Format("2006-01-02") == ex.Format("2006-01-02") {
+		end = ex.Format("15:04")
+	}
+	return fmt.Sprintf("%s, %s - %s %s", r.Reboot, nb.Format(f), end, ex.Format("MST"))
+}
+
+// runRow is the resize run of the latest change for orders get.
+func runRow(o *orders.Order) string {
+	c := o.Spec.Change
+	if c == nil || c.Run == nil {
+		return ""
+	}
+	text := runWindow(c.Run)
+	if s := o.Status.Change; s != nil && s.Attempt == c.Attempt {
+		switch {
+		case s.Run != "":
+			text += " (" + s.Run + ")"
+		case s.RunNote != "":
+			text = "none: " + s.RunNote
+		}
+	}
+	return text
 }

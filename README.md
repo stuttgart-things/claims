@@ -115,6 +115,13 @@ where an auto-merge rule covers the order after the change. Without `-p` on a
 terminal claims asks for the new values. `claims orders get` shows the change
 and its pull request.
 
+A VM resize brings the resize run (machinery-order-service ADR 0009), which
+restarts the VM and grows its filesystems once Flux applied the new size:
+`--reboot evening` (the default, 19:00-22:00 Europe/Berlin), `now` (right
+after the merge), `at --reboot-at 2026-12-22T07:30` (local time or RFC 3339,
+at most 30 days ahead) or `none` (you restart the VM yourself). On a
+terminal claims asks. The MCP tool `change_order` takes `reboot`/`reboot_at`.
+
 An order with a lifetime (machinery-order-service#30) is warned before it
 runs out; then the service opens its delete-claim pull request, which always
 waits for a human merge or an approval (never auto-merged). `claims orders extend` before or after that keeps

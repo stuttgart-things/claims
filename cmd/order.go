@@ -1268,6 +1268,7 @@ func printOrder(out io.Writer, o *orders.Order) {
 		row("Change", changeRow(o))
 		row("Change reason", c.Reason)
 		row("Change PR", o.ChangePRURL())
+		row("Resize run", runRow(o))
 	}
 	row("Address", addressRow(o))
 	row("Created", o.Metadata.CreationTimestamp.UTC().Format(time.RFC3339))

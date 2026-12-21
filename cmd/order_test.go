@@ -240,6 +240,9 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 		if body["autoMerge"] == true {
 			ch["autoMerge"] = map[string]any{"rule": "resize"}
 		}
+		if rb, _ := body["reboot"].(string); rb != "" {
+			ch["run"] = map[string]any{"reboot": rb, "notBefore": "2026-12-21T18:00:00Z", "expires": "2026-12-22T18:00:00Z"}
+		}
 		w.WriteHeader(202)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"metadata": map[string]any{"name": r.PathValue("id")},
@@ -266,7 +269,8 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 			spec := map[string]any{"template": "vm", "parameters": map[string]any{"name": "web", "size": "small"},
 				"rendered":  map[string]any{"parameters": map[string]any{"name": "web", "size": "small", "owner": "group:default/ai-personas"}},
 				"revisions": []any{map[string]any{"attempt": 1, "rendered": map[string]any{"parameters": map[string]any{"name": "web", "size": "medium"}}}}}
-			status := map[string]any{"phase": "Ready", "revision": 1}
+			xr := map[string]any{"kind": "NativeVsphereVM", "name": "web-vm", "namespace": "default"}
+			status := map[string]any{"phase": "Ready", "revision": 1, "xrRef": xr}
 			if n > 0 {
 				st := steps[min(n-1, len(steps)-1)]
 				ch := map[string]any{"attempt": 2, "requestedBy": "user:default/persona", "reason": "more memory",
@@ -274,9 +278,10 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 				if id == "ord-ch" {
 					ch["autoMerge"] = map[string]any{"rule": "resize"}
 				}
+				ch["run"] = map[string]any{"reboot": "evening", "notBefore": "2026-12-21T18:00:00Z", "expires": "2026-12-21T21:00:00Z"}
 				spec["change"] = ch
-				status = map[string]any{"phase": st.phase, "message": st.msg, "revision": 1,
-					"change": map[string]any{"attempt": 2, "outcome": st.outcome,
+				status = map[string]any{"phase": st.phase, "message": st.msg, "revision": 1, "xrRef": xr,
+					"change": map[string]any{"attempt": 2, "outcome": st.outcome, "run": "x-xrs/resize-web-vm.yaml",
 						"delivery": map[string]any{"pullRequest": map[string]any{"number": 12, "url": "https://example.com/pr/12"}}}}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"name": id, "resourceVersion": "42"}, "spec": spec, "status": status})
@@ -440,6 +445,7 @@ func setupOrderTest(t *testing.T) *fakeOrderService {
 		orderWaitTimeout, watchInterval, watchUntil = time.Minute, time.Millisecond, ""
 		teardownReason, teardownAutoMerge, teardownWait, teardownTimeout = "", false, false, time.Minute
 		orderChangeParams, orderChangeReason, orderChangeAutoMerge, orderChangeWait, orderChangeTimeout = nil, "", false, false, time.Minute
+		orderChangeReboot, orderChangeRebootAt = "", ""
 		statusAll, statusWatch = false, false
 		ordersURLFlag, orderAPIURLFlag = "", ""
 		catalogTimeout = 15 * time.Second
