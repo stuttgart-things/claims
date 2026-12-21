@@ -77,14 +77,14 @@ func TestMCPTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
-	writes := map[string]bool{"order": true, "mark_message_read": true}
+	writes := map[string]bool{"order": true, "change_order": true, "mark_message_read": true}
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 		if ro := tool.Annotations != nil && tool.Annotations.ReadOnlyHint; ro == writes[tool.Name] {
 			t.Errorf("%s: readOnlyHint %v", tool.Name, ro)
 		}
 	}
-	if got := strings.Join(names, ","); got != "get_order,get_template,list_clusters,list_messages,list_orders,list_templates,mark_message_read,order" {
+	if got := strings.Join(names, ","); got != "change_order,get_order,get_template,list_clusters,list_messages,list_orders,list_templates,mark_message_read,order" {
 		t.Errorf("tools %s", got)
 	}
 
@@ -344,5 +344,79 @@ func TestMCPMessages(t *testing.T) {
 	}
 	if msg := mcpCall(t, cs, "mark_message_read", map[string]any{"id": "nope"}, &m); !strings.Contains(msg, "not found") {
 		t.Errorf("unknown message: %q", msg)
+	}
+}
+
+// change_order (machinery-order-service#67): checked against the order and
+// its template, confirmed by the person with current and new values, sent
+// with the resourceVersion that was shown; never auto-merged.
+func TestMCPChangeOrder(t *testing.T) {
+	f := setupOrderTest(t)
+	var asked []string
+	answer := "decline"
+	cs := mcpSessionWith(t, false, func(_ context.Context, r *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		asked = append(asked, r.Params.Message)
+		return &mcp.ElicitResult{Action: answer}, nil
+	})
+	args := map[string]any{"id": "ord-ch", "reason": "needs more memory", "parameters": map[string]any{"size": "large"}}
+
+	for name, tc := range map[string]struct {
+		args map[string]any
+		want string
+	}{
+		"unchangeable": {map[string]any{"id": "ord-ch", "reason": "x", "parameters": map[string]any{"name": "other"}}, "name cannot be changed (changeable: size)"},
+		"same value":   {map[string]any{"id": "ord-ch", "reason": "x", "parameters": map[string]any{"size": "medium"}}, "size is medium already"},
+		"service":      {map[string]any{"id": "ord-ch", "reason": "x", "parameters": map[string]any{"order_id": "x"}}, "set by the order service"},
+		"not ready":    {map[string]any{"id": "ord-building", "reason": "x", "parameters": map[string]any{"size": "large"}}, "only a Ready order"},
+		"no reason":    {map[string]any{"id": "ord-ch", "reason": " ", "parameters": map[string]any{"size": "large"}}, "reason is required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var o mcpOrderSummary
+			if msg := mcpCall(t, cs, "change_order", tc.args, &o); !strings.Contains(msg, tc.want) {
+				t.Errorf("got %q, want %q", msg, tc.want)
+			}
+		})
+	}
+	if len(asked) != 0 {
+		t.Fatalf("asked for a refused draft: %q", asked)
+	}
+
+	var o mcpOrderSummary
+	if msg := mcpCall(t, cs, "change_order", args, &o); !strings.Contains(msg, "did not confirm the change") {
+		t.Fatalf("declined: %q", msg)
+	}
+	if len(f.changes) != 0 || len(asked) != 1 {
+		t.Fatalf("declined change sent (%d) or not asked (%d)", len(f.changes), len(asked))
+	}
+	for _, want := range []string{"Change order ord-ch (vm on", "size: medium -> large", "Reason: needs more memory", "may restart"} {
+		if !strings.Contains(asked[0], want) {
+			t.Errorf("confirmation lacks %q:\n%s", want, asked[0])
+		}
+	}
+	answer = "accept"
+	if msg := mcpCall(t, cs, "change_order", args, &o); msg != "" {
+		t.Fatal(msg)
+	}
+	got := f.changes[0]
+	if p := got["parameters"].(map[string]any); p["size"] != "large" || got["autoMerge"] != nil || got["resourceVersion"] != "42" || got["reason"] != "needs more memory" {
+		t.Errorf("request %v", got)
+	}
+
+	// get_order shows what it is built with now and the change.
+	var full mcpOrder
+	if msg := mcpCall(t, cs, "get_order", map[string]any{"id": "ord-ch"}, &full); msg != "" {
+		t.Fatal(msg)
+	}
+	if full.CurrentParameters["size"] != "medium" || full.Change == nil || full.Change.Attempt != 2 || full.Change.Parameters["size"] != "large" {
+		t.Errorf("get_order %+v change %+v", full.CurrentParameters, full.Change)
+	}
+	var tmpl mcpTemplate
+	if msg := mcpCall(t, cs, "get_template", map[string]any{"name": "vm"}, &tmpl); msg != "" {
+		t.Fatal(msg)
+	}
+	for _, p := range tmpl.Parameters {
+		if (p.Name == "size") != p.Changeable {
+			t.Errorf("%s changeable %v", p.Name, p.Changeable)
+		}
 	}
 }

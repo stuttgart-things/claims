@@ -101,7 +101,19 @@ claims orders teardown ord-0123456789ab --reason "test done" --wait   # after th
 claims order native-vm-labul-proxmox --cluster machinery-labul \
   -p name=demo -p size=small --lifetime 7d         # teardown PR after a week, a person approves it (default: the cluster's, see claims clusters)
 claims orders extend ord-0123456789ab --by 7d      # 7 more days from now, up to the cluster's max (--until <RFC 3339>)
+claims orders change ord-0123456789ab -p size=large --reason "more memory" --wait   # Ready order: change-claim PR ... Ready again
 ```
+
+`claims orders change` (machinery-order-service#67) changes parameters of a
+Ready order: only the ones its template marks changeable (`claims templates
+<name>` lists them under "Changeable after the order"). The service renders
+the change with your login and opens a `change-claim/<name>` pull request with
+only the difference; an approver decides it where a rule of the cluster has
+`actions: [change]` (`claims orders pending/approve/reject` show and decide
+changes too), else a human merges. `--auto-merge` only for the orderer and only
+where an auto-merge rule covers the order after the change. Without `-p` on a
+terminal claims asks for the new values. `claims orders get` shows the change
+and its pull request.
 
 An order with a lifetime (machinery-order-service#30) is warned before it
 runs out; then the service opens its delete-claim pull request, which always
@@ -216,8 +228,8 @@ claude mcp add claims -- claims mcp     # Claude Code; any MCP client that start
 who runs it, so the agent sees and orders exactly what that person may (role
 profile, `orderRoles`, their orders). Tools: `list_templates`, `get_template`,
 `list_clusters`, `list_orders` (yours unless `all_visible`), `get_order` (with
-the usage text by part once Ready), `order`, `list_messages`,
-`mark_message_read`.
+the usage text by part once Ready, the current parameters and the latest
+change), `order`, `change_order`, `list_messages`, `mark_message_read`.
 
 `order` never sends anything on the agent's word alone: claims mcp asks you
 itself (MCP elicitation) with template, cluster, parameters and reason, and
@@ -225,7 +237,9 @@ orders only on yes. The yes holds only for exactly those values. A client
 without elicitation gets a refusal; `claims mcp --confirm=client` leaves the
 confirmation to the client's tool approval instead. An order opens a pull
 request, never with auto-merge; templates with secrets stay with `claims
-render`. Cancel, teardown and dismiss are not offered yet (#159). Endpoint and
+render`. `change_order` changes changeable parameters of a Ready order the
+same way: you confirm the current and new values and the reason, it opens a
+change-claim pull request, never with auto-merge. Cancel, teardown and dismiss are not offered yet (#159). Endpoint and
 auth flags are the ones of `claims order`; stdout is the MCP protocol,
 warnings go to stderr.
 

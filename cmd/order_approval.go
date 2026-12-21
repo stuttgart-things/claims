@@ -7,7 +7,9 @@ package cmd
 // answer. Same scope as Backstage's approvals page (sthings-backstage#328).
 // In TeardownPROpen the same calls decide the order's teardown
 // (machinery-order-service#101): approving merges the delete-claim pull
-// request, which deletes the resource.
+// request, which deletes the resource. In ChangePROpen they decide the
+// order's change (machinery-order-service#67): approving merges the
+// change-claim pull request.
 
 import (
 	"errors"
@@ -33,12 +35,13 @@ var (
 
 var ordersPendingCmd = &cobra.Command{
 	Use:   "pending",
-	Short: "List the orders and teardowns you may approve now (PROpen, TeardownPROpen)",
+	Short: "List the orders, teardowns and changes you may approve now (PROpen, TeardownPROpen, ChangePROpen)",
 	Long: `Lists the orders waiting in PROpen, and the teardowns waiting in
 TeardownPROpen, that you may approve now: the service applies the approval
 rules of each order's management cluster (claims clusters) and leaves out
 your own orders where self-approval is not allowed. For a teardown the PR
-column is its delete-claim pull request; approving it deletes the resource.`,
+column is its delete-claim pull request; approving it deletes the resource.
+For a change (ChangePROpen) it is its change-claim pull request.`,
 	Example: `  claims orders pending
   claims orders pending -o json`,
 	Args: cobra.NoArgs,
@@ -74,11 +77,13 @@ func runOrdersPending(out io.Writer) error {
 
 var ordersApproveCmd = &cobra.Command{
 	Use:   "approve <id>",
-	Short: "Approve an order in PROpen (or its teardown in TeardownPROpen): the service merges the pull request once its checks pass",
+	Short: "Approve an order in PROpen (or its teardown or change): the service merges the pull request once its checks pass",
 	Long: `Approves an order waiting in PROpen. The service records you as the
 approver (from your token), comments on the pull request and merges it once
 its checks pass. In TeardownPROpen it approves the teardown: the service
-merges the delete-claim pull request and the resource is deleted.
+merges the delete-claim pull request and the resource is deleted. In
+ChangePROpen it approves the change: the service merges the change-claim
+pull request and Flux applies it.
 
 Interactively the order is shown first and the approval is sent for the
 order as shown: if it changed in the meantime the service refuses (409).
@@ -116,6 +121,10 @@ func runOrdersApprove(out io.Writer, id string) error {
 			title = "Approve the teardown of order " + id + "?"
 			desc = "The service merges the delete-claim pull request once its checks pass: this DELETES the resource."
 		}
+		if isChangeDecision(o) {
+			title = "Approve the change of order " + id + "?"
+			desc = "The service merges the change-claim pull request once its checks pass; Flux then applies it (a VM may restart)."
+		}
 		ok := false
 		if err := huh.NewConfirm().Title(title).Description(desc).
 			Affirmative("Approve").Negative("Not now").Value(&ok).Run(); err != nil {
@@ -133,7 +142,10 @@ func runOrdersApprove(out io.Writer, id string) error {
 	if outputFlag == "json" {
 		return writeRaw(out, o.Raw)
 	}
-	if isTeardownDecision(o) {
+	if isChangeDecision(o) {
+		_, _ = fmt.Fprintf(out, "Approved the change of %s; the service merges %s once its checks pass.\n",
+			id, firstNonEmpty(o.ChangePRURL(), "the change-claim pull request"))
+	} else if isTeardownDecision(o) {
 		_, _ = fmt.Fprintf(out, "Approved the teardown of %s; the service merges %s once its checks pass, then the resource is deleted.\n",
 			id, firstNonEmpty(o.TeardownPRURL(), "the delete-claim pull request"))
 	} else {
@@ -145,11 +157,13 @@ func runOrdersApprove(out io.Writer, id string) error {
 
 var ordersRejectCmd = &cobra.Command{
 	Use:   "reject <id>",
-	Short: "Reject an order in PROpen (or its teardown in TeardownPROpen): the service closes the pull request",
+	Short: "Reject an order in PROpen (or its teardown or change): the service closes the pull request",
 	Long: `Rejects an order waiting in PROpen. --reason is required: the orderer
 reads it in the order's history and on the pull request. The service closes
 the pull request and the order ends Cancelled. In TeardownPROpen it rejects
 the teardown: the delete-claim pull request is closed and the order stays.
+In ChangePROpen it rejects the change: the change-claim pull request is
+closed and the order stays as it was.
 
 The orderer may reject their own order (a cancel with a reason); anybody
 else needs an approval rule of the cluster that names them (403 otherwise).`,
@@ -197,6 +211,10 @@ func runOrdersReject(out io.Writer, id string) error {
 			title = "Reject the teardown of order " + id + "?"
 			desc = "The service closes the delete-claim pull request; the order and its resource stay."
 		}
+		if isChangeDecision(o) {
+			title = "Reject the change of order " + id + "?"
+			desc = "The service closes the change-claim pull request; the order stays as it was."
+		}
 		ok := false
 		if err := huh.NewConfirm().Title(title).Description(desc).
 			Affirmative("Reject").Negative("Not now").Value(&ok).Run(); err != nil {
@@ -217,6 +235,11 @@ func runOrdersReject(out io.Writer, id string) error {
 	if outputFlag == "json" {
 		return writeRaw(out, o.Raw)
 	}
+	if isChangeDecision(o) {
+		_, _ = fmt.Fprintf(out, "Rejected the change of %s; the service closes %s and the order stays as it was.\n",
+			id, firstNonEmpty(o.ChangePRURL(), "the change-claim pull request"))
+		return nil
+	}
 	if isTeardownDecision(o) {
 		_, _ = fmt.Fprintf(out, "Rejected the teardown of %s; the service closes %s and the order stays.\n",
 			id, firstNonEmpty(o.TeardownPRURL(), "the delete-claim pull request"))
@@ -224,6 +247,15 @@ func runOrdersReject(out io.Writer, id string) error {
 	}
 	_, _ = fmt.Fprintf(out, "Rejected %s; the service closes the pull request and the order ends Cancelled.\n", id)
 	return nil
+}
+
+// isChangeDecision reports whether a decision on o is about its change
+// (machinery-order-service#67): its change-claim pull request is open.
+// The answer of a reject may already be back in Ready: then the change
+// still names the decision.
+func isChangeDecision(o *orders.Order) bool {
+	return o.Phase() == "ChangePROpen" || (o.Spec.Change != nil && o.Spec.Change.Decision != nil && o.Status.Change != nil &&
+		o.Status.Change.Attempt == o.Spec.Change.Attempt && o.Status.Change.Outcome == "")
 }
 
 // isTeardownDecision reports whether a decision on o is about its teardown
