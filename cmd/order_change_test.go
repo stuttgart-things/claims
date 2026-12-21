@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"github.com/stuttgart-things/claims/internal/orders"
 	"strings"
 	"testing"
 )
@@ -10,6 +11,7 @@ import (
 func TestOrdersChange(t *testing.T) {
 	f := setupOrderTest(t)
 	orderChangeParams, orderChangeReason, orderChangeAutoMerge, orderChangeWait = []string{"size=large"}, "more memory", true, true
+	orderChangeReboot = "now"
 	var out bytes.Buffer
 	if err := runOrdersChange(&out, "ord-ch"); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
@@ -19,13 +21,14 @@ func TestOrdersChange(t *testing.T) {
 	}
 	body := f.changes[0]
 	if p, _ := body["parameters"].(map[string]any); p["size"] != "large" || len(p) != 1 ||
-		body["reason"] != "more memory" || body["autoMerge"] != true || body["resourceVersion"] != "42" {
+		body["reason"] != "more memory" || body["autoMerge"] != true || body["resourceVersion"] != "42" || body["reboot"] != "now" || body["rebootAt"] != nil {
 		t.Errorf("request %v", body)
 	}
 	s := out.String()
 	// the current value comes from the revision in effect (medium), not the order's parameters
 	for _, want := range []string{"Change 2 requested for ord-ch (size: medium -> large)", "rule resize", "ChangePROpen",
-		"https://example.com/pr/12 (auto-merge once its checks pass)", "Changing", "changed: NativeVsphereVM web-vm is Ready"} {
+		"https://example.com/pr/12 (auto-merge once its checks pass)", "Changing", "changed: NativeVsphereVM web-vm is Ready",
+		"Resize run: now, "} {
 		if !strings.Contains(s, want) {
 			t.Errorf("output misses %q:\n%s", want, s)
 		}
@@ -35,7 +38,8 @@ func TestOrdersChange(t *testing.T) {
 	if err := runOrdersGet(&out, "ord-ch"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Change:", "2, requested by user:default/persona (size=large), auto-merge rule resize, changed", "Change reason:  more memory", "Change PR:"} {
+	for _, want := range []string{"Change:", "2, requested by user:default/persona (size=large), auto-merge rule resize, changed", "Change reason:  more memory", "Change PR:",
+		"Resize run:", "evening, ", "(x-xrs/resize-web-vm.yaml)"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("get misses %q:\n%s", want, out.String())
 		}
@@ -82,5 +86,24 @@ func TestChangeSummaryAndTypes(t *testing.T) {
 	}
 	if typedValue("integer", "8") != 8 || typedValue("boolean", "true") != true || typedValue("string", "8") != "8" || typedValue("integer", "x") != "x" {
 		t.Error("typedValue")
+	}
+}
+
+func TestRebootRequest(t *testing.T) {
+	for _, c := range []struct {
+		mode, at, want string
+		ok             bool
+	}{
+		{"", "", "", true}, {"evening", "", "evening", true}, {"NONE", "", "none", true},
+		{"", "2026-12-22T07:30:00+01:00", "at", true}, {"at", "2026-12-22T07:30", "at", true},
+		{"at", "", "", false}, {"now", "2026-12-22T07:30", "", false}, {"later", "", "", false}, {"at", "tomorrow", "", false},
+	} {
+		mode, at, err := rebootRequest(c.mode, c.at)
+		if (err == nil) != c.ok || mode != c.want || (c.ok && c.at != "" && at == nil) {
+			t.Errorf("%q %q: %q %v %v", c.mode, c.at, mode, at, err)
+		}
+	}
+	if got := runWindow(&orders.ChangeRun{Reboot: "none"}); !strings.HasPrefix(got, "none") {
+		t.Error(got)
 	}
 }

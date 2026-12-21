@@ -380,8 +380,25 @@ func mcpPrepareChange(svc *orderService, in mcpChangeRequest) (orders.ChangeRequ
 		}
 	}
 	req.Parameters, req.ResourceVersion = p, o.Metadata.ResourceVersion
-	text := fmt.Sprintf("Change order %s (%s on %s)?\n\n%s\n\nReason: %s\n\nThis opens a change-claim pull request; the change is applied once someone merges it (a VM may restart).",
-		in.ID, o.Spec.Template, o.Spec.Placement.ManagementCluster, changeSummary(cur, p), req.Reason)
+	restart := ""
+	if in.Reboot != "" || in.RebootAt != "" {
+		if !o.Resizable() {
+			return req, "", fmt.Errorf("reboot: only for a VM order (%s is not)", in.ID)
+		}
+		if req.Reboot, req.RebootAt, err = rebootRequest(in.Reboot, in.RebootAt); err != nil {
+			return req, "", err
+		}
+	}
+	if o.Resizable() {
+		when := map[string]string{"": "this evening, 19:00-22:00 Europe/Berlin", "evening": "this evening, 19:00-22:00 Europe/Berlin",
+			"now": "right after the merge", "none": "not by the service: restart the VM yourself"}[req.Reboot]
+		if req.RebootAt != nil {
+			when = "from " + req.RebootAt.Format("2006-01-02 15:04 MST")
+		}
+		restart = "\n\nIf the size changes, the VM restarts and grows its filesystems " + when + "."
+	}
+	text := fmt.Sprintf("Change order %s (%s on %s)?\n\n%s\n\nReason: %s%s\n\nThis opens a change-claim pull request; the change is applied once someone merges it.",
+		in.ID, o.Spec.Template, o.Spec.Placement.ManagementCluster, changeSummary(cur, p), req.Reason, restart)
 	return req, text, nil
 }
 
@@ -492,6 +509,8 @@ type mcpChangeRequest struct {
 	ID         string         `json:"id" jsonschema:"the order ID (ord-...); the order must be Ready"`
 	Parameters map[string]any `json:"parameters" jsonschema:"only the parameters to change, name to new value; only changeable ones (get_template)"`
 	Reason     string         `json:"reason" jsonschema:"why the order changes, in the person's words; shown in the pull request"`
+	Reboot     string         `json:"reboot,omitempty" jsonschema:"VM resize only: when the new size reaches the guest (restart, grow filesystems): evening (default, 19:00-22:00 Europe/Berlin), now (right after the merge), at (with reboot_at) or none (the person restarts the VM)"`
+	RebootAt   string         `json:"reboot_at,omitempty" jsonschema:"with reboot at: start time, RFC 3339 with offset, at most 30 days ahead"`
 }
 
 type mcpMessagesInput struct {
