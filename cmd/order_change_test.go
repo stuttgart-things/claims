@@ -107,3 +107,25 @@ func TestRebootRequest(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestRunRowWithdrawn(t *testing.T) {
+	var o orders.Order
+	o.Spec.Change = &orders.ChangeSpec{Attempt: 3, Run: &orders.ChangeRun{Reboot: "evening"}}
+	o.Status.Change = &struct {
+		Attempt   int    `json:"attempt"`
+		FromPhase string `json:"fromPhase,omitempty"`
+		Outcome   string `json:"outcome,omitempty"`
+		Delivery  *struct {
+			PullRequest *struct {
+				Number int    `json:"number"`
+				URL    string `json:"url"`
+				State  string `json:"state"`
+			} `json:"pullRequest,omitempty"`
+		} `json:"delivery,omitempty"`
+		Run     string `json:"run,omitempty"`
+		RunNote string `json:"runNote,omitempty"`
+	}{Attempt: 3, Outcome: "Withdrawn", Run: "x/resize-vm.yaml"}
+	if got := runRow(&o); got != "none: change withdrawn" {
+		t.Errorf("withdrawn: %q", got)
+	}
+}

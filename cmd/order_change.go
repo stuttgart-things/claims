@@ -482,6 +482,9 @@ func runRow(o *orders.Order) string {
 	text := runWindow(c.Run)
 	if s := o.Status.Change; s != nil && s.Attempt == c.Attempt {
 		switch {
+		case s.Outcome == "Withdrawn" || s.Outcome == "Failed":
+			// no run of this attempt was merged (#122)
+			text = "none: change " + strings.ToLower(s.Outcome)
 		case s.Run != "":
 			text += " (" + s.Run + ")"
 		case s.RunNote != "":

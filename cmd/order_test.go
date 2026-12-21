@@ -446,6 +446,7 @@ func setupOrderTest(t *testing.T) *fakeOrderService {
 		teardownReason, teardownAutoMerge, teardownWait, teardownTimeout = "", false, false, time.Minute
 		orderChangeParams, orderChangeReason, orderChangeAutoMerge, orderChangeWait, orderChangeTimeout = nil, "", false, false, time.Minute
 		orderChangeReboot, orderChangeRebootAt = "", ""
+		mcpChangeWait, mcpChangePoll = 2*time.Second, 5*time.Millisecond
 		statusAll, statusWatch = false, false
 		ordersURLFlag, orderAPIURLFlag = "", ""
 		catalogTimeout = 15 * time.Second

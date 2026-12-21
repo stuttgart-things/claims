@@ -227,27 +227,27 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 			"(get_template: changeable) and only the ones that change. Opens a change-claim pull request that a person or an approver merges; never auto-merges. " +
 			"Before anything is sent the person is asked to confirm the change (current and new values, reason). Merging it may restart a VM.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &no},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in mcpChangeRequest) (*mcp.CallToolResult, mcpOrderSummary, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in mcpChangeRequest) (*mcp.CallToolResult, mcpChangeResult, error) {
 		svc, err := resolve()
 		if err != nil {
-			return nil, mcpOrderSummary{}, err
+			return nil, mcpChangeResult{}, err
 		}
 		change, text, err := mcpPrepareChange(svc, in)
 		if err != nil {
-			return nil, mcpOrderSummary{}, err
+			return nil, mcpChangeResult{}, err
 		}
 		if !clientConfirms {
 			ask, err := mcpAskConfirm(req, confirmState("change:"+in.ID, change), text, "a change", "nothing was changed",
 				"claims orders change", errChangeNotConfirmed)
 			if ask != nil || err != nil {
-				return ask, mcpOrderSummary{}, err
+				return ask, mcpChangeResult{}, err
 			}
 		}
 		o, err := svc.client.Change(in.ID, change)
 		if err != nil {
-			return nil, mcpOrderSummary{}, err
+			return nil, mcpChangeResult{}, err
 		}
-		return nil, mcpOrderSummaryFrom(o), nil
+		return nil, mcpChangeResultFrom(ctx, svc.client, o), nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -391,11 +391,14 @@ func mcpPrepareChange(svc *orderService, in mcpChangeRequest) (orders.ChangeRequ
 	}
 	if o.Resizable() {
 		when := map[string]string{"": "this evening, 19:00-22:00 Europe/Berlin", "evening": "this evening, 19:00-22:00 Europe/Berlin",
-			"now": "right after the merge", "none": "not by the service: restart the VM yourself"}[req.Reboot]
+			"now": "right after the merge"}[req.Reboot]
 		if req.RebootAt != nil {
 			when = "from " + req.RebootAt.Format("2006-01-02 15:04 MST")
 		}
 		restart = "\n\nIf the size changes, the VM restarts and grows its filesystems " + when + "."
+		if req.Reboot == "none" {
+			restart = "\n\nThe service does not restart the VM: restart it and grow its filesystems yourself once the change is applied."
+		}
 	}
 	text := fmt.Sprintf("Change order %s (%s on %s)?\n\n%s\n\nReason: %s%s\n\nThis opens a change-claim pull request; the change is applied once someone merges it.",
 		in.ID, o.Spec.Template, o.Spec.Placement.ManagementCluster, changeSummary(cur, p), req.Reason, restart)
@@ -653,6 +656,49 @@ type mcpOrderSummary struct {
 	RequestedBy       string    `json:"requestedBy,omitempty"`
 	Created           time.Time `json:"created"`
 	PullRequest       string    `json:"pullRequest,omitempty"`
+}
+
+// mcpChangeResult is change_order's answer: the order with the change's
+// pull request (pullRequest stays the order's own).
+type mcpChangeResult struct {
+	mcpOrderSummary
+	Attempt           int    `json:"attempt,omitempty" jsonschema:"the change attempt"`
+	ChangePullRequest string `json:"changePullRequest,omitempty" jsonschema:"the change-claim pull request that carries this change; empty if the service has not opened it yet"`
+}
+
+// mcpChangeWait is how long change_order waits for the service to open the
+// change pull request (a var for tests).
+var mcpChangeWait, mcpChangePoll = 20 * time.Second, time.Second
+
+// mcpChangeResultFrom waits until the service opened the change pull
+// request of o's change attempt (or the change ended), then answers with
+// it and the order's phase then (#122: the request's answer is the order
+// before the controller saw the change).
+func mcpChangeResultFrom(ctx context.Context, c *orders.Client, o *orders.Order) mcpChangeResult {
+	attempt := 0
+	if o.Spec.Change != nil {
+		attempt = o.Spec.Change.Attempt
+	}
+	deadline := time.Now().Add(mcpChangeWait)
+	for {
+		if st := o.Status.Change; st != nil && st.Attempt == attempt && (o.ChangePRURL() != "" || st.Outcome != "") {
+			break
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			break
+		}
+		time.Sleep(mcpChangePoll)
+		next, err := c.Get(o.ID())
+		if err != nil {
+			break
+		}
+		o = next
+	}
+	r := mcpChangeResult{mcpOrderSummary: mcpOrderSummaryFrom(o), Attempt: attempt}
+	if st := o.Status.Change; st != nil && st.Attempt == attempt {
+		r.ChangePullRequest = o.ChangePRURL()
+	}
+	return r
 }
 
 type mcpOrderList struct {
