@@ -1,3 +1,10 @@
+# [0.41.0](https://github.com/stuttgart-things/claims/compare/v0.40.1...v0.41.0) (2026-12-21)
+
+
+### Features
+
+* **orders:** change an order (orders change, mcp change_order) ([#176](https://github.com/stuttgart-things/claims/issues/176)) ([d81a0f5](https://github.com/stuttgart-things/claims/commit/d81a0f51a3a9076d1e135da1694878afa640aef2)), closes [stuttgart-things/machinery-order-service#67](https://github.com/stuttgart-things/machinery-order-service/issues/67) [claim-machinery-api#207](https://github.com/claim-machinery-api/issues/207)
+
 ## [0.40.1](https://github.com/stuttgart-things/claims/compare/v0.40.0...v0.40.1) (2026-12-20)
 
 
