@@ -395,8 +395,13 @@ func TestMCPChangeOrder(t *testing.T) {
 		}
 	}
 	answer = "accept"
-	if msg := mcpCall(t, cs, "change_order", args, &o); msg != "" {
+	var res mcpChangeResult
+	if msg := mcpCall(t, cs, "change_order", args, &res); msg != "" {
 		t.Fatal(msg)
+	}
+	// the change PR and the phase after the request, not the order's PR (#122)
+	if res.ChangePullRequest != "https://example.com/pr/12" || res.Phase != "ChangePROpen" || res.Attempt != 2 {
+		t.Errorf("change_order answered %+v", res)
 	}
 	got := f.changes[0]
 	if p := got["parameters"].(map[string]any); p["size"] != "large" || got["autoMerge"] != nil || got["resourceVersion"] != "42" || got["reason"] != "needs more memory" || got["reboot"] != nil {
@@ -407,6 +412,22 @@ func TestMCPChangeOrder(t *testing.T) {
 	f.changes, f.chGets = nil, 0 // the fake's order is Ready again
 	f.mu.Unlock()
 	nowArgs := map[string]any{"id": "ord-ch", "reason": "needs more memory", "parameters": map[string]any{"size": "large"}, "reboot": "now"}
+	if msg := mcpCall(t, cs, "change_order", nowArgs, &o); msg != "" {
+		t.Fatal(msg)
+	}
+	noneArgs := map[string]any{"id": "ord-ch", "reason": "x", "parameters": map[string]any{"size": "large"}, "reboot": "none"}
+	f.mu.Lock()
+	f.changes, f.chGets = nil, 0
+	f.mu.Unlock()
+	if msg := mcpCall(t, cs, "change_order", noneArgs, &o); msg != "" {
+		t.Fatal(msg)
+	}
+	if !strings.Contains(asked[len(asked)-1], "The service does not restart the VM: restart it and grow its filesystems yourself") {
+		t.Errorf("reboot none text:\n%s", asked[len(asked)-1])
+	}
+	f.mu.Lock()
+	f.changes, f.chGets = nil, 0
+	f.mu.Unlock()
 	if msg := mcpCall(t, cs, "change_order", nowArgs, &o); msg != "" {
 		t.Fatal(msg)
 	}
