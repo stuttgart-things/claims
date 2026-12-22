@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -77,14 +78,15 @@ func TestMCPTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
-	writes := map[string]bool{"order": true, "change_order": true, "mark_message_read": true}
+	writes := map[string]bool{"order": true, "change_order": true, "mark_message_read": true,
+		"cancel_order": true, "teardown_order": true, "dismiss_order": true}
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 		if ro := tool.Annotations != nil && tool.Annotations.ReadOnlyHint; ro == writes[tool.Name] {
 			t.Errorf("%s: readOnlyHint %v", tool.Name, ro)
 		}
 	}
-	if got := strings.Join(names, ","); got != "change_order,get_order,get_template,list_clusters,list_messages,list_orders,list_templates,mark_message_read,order" {
+	if got := strings.Join(names, ","); got != "cancel_order,change_order,dismiss_order,get_order,get_template,list_clusters,list_messages,list_orders,list_templates,mark_message_read,order,teardown_order" {
 		t.Errorf("tools %s", got)
 	}
 
@@ -451,5 +453,155 @@ func TestMCPChangeOrder(t *testing.T) {
 		if (p.Name == "size") != p.Changeable {
 			t.Errorf("%s changeable %v", p.Name, p.Changeable)
 		}
+	}
+}
+
+// mcpOrderIn is an order of the fake service in a phase, with a
+// resourceVersion, for cancel/teardown/dismiss.
+func mcpOrderIn(id, phase string) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"name": id, "resourceVersion": "rv-" + id},
+		"spec":     map[string]any{"template": "vm", "parameters": map[string]any{"name": "web"}, "placement": map[string]any{"managementCluster": "mc-a"}},
+		"status": map[string]any{"phase": phase,
+			"delivery": map[string]any{"pullRequest": map[string]any{"number": 9, "url": "https://example.com/pr/9"}},
+			"xrRef":    map[string]any{"kind": "NativeProxmoxVM", "name": "web"}},
+	}
+}
+
+// cancel_order, teardown_order and dismiss_order ask the person like order
+// does, send the order's resourceVersion, and refuse phases the service
+// would refuse before anyone is asked (claims#159).
+func TestMCPOrderActions(t *testing.T) {
+	for _, v := range []string{"", "2025-06-18"} {
+		t.Run("protocol "+v, func(t *testing.T) {
+			mcpProtocol = v
+			t.Cleanup(func() { mcpProtocol = "" })
+			testMCPOrderActions(t)
+		})
+	}
+}
+
+func testMCPOrderActions(t *testing.T) {
+	f := setupOrderTest(t)
+	f.listItems = []map[string]any{
+		mcpOrderIn("ord-open", "PROpen"), mcpOrderIn("ord-ready", "Ready"),
+		mcpOrderIn("ord-failed", "Failed"), mcpOrderIn("ord-gone", "Deleted"),
+	}
+	var asked []string
+	answer := "decline"
+	cs := mcpSessionWith(t, false, func(_ context.Context, r *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		asked = append(asked, r.Params.Message)
+		return &mcp.ElicitResult{Action: answer}, nil
+	})
+	sent := func() int { return len(f.actions) + len(f.teardowns) }
+
+	for _, tc := range []struct {
+		tool, id, reason, want string
+	}{
+		{"cancel_order", "ord-open", "", "Cancel order ord-open?"},
+		{"teardown_order", "ord-ready", "test done", "Once it is merged, NativeProxmoxVM web is deleted"},
+		{"dismiss_order", "ord-failed", "", "Dismiss order ord-failed?"},
+	} {
+		args := map[string]any{"id": tc.id, "reason": tc.reason}
+		var o mcpOrderSummary
+		answer = "decline"
+		if msg := mcpCall(t, cs, tc.tool, args, &o); !strings.Contains(msg, "did not confirm") {
+			t.Errorf("%s declined: %q", tc.tool, msg)
+		}
+		if sent() != 0 {
+			t.Fatalf("%s sent despite decline", tc.tool)
+		}
+		if last := asked[len(asked)-1]; !strings.Contains(last, tc.want) || !strings.Contains(last, "vm on mc-a") {
+			t.Errorf("%s asked:\n%s", tc.tool, last)
+		}
+	}
+
+	answer = "accept"
+	var o mcpOrderSummary
+	if msg := mcpCall(t, cs, "cancel_order", map[string]any{"id": "ord-open"}, &o); msg != "" {
+		t.Fatal(msg)
+	}
+	if msg := mcpCall(t, cs, "dismiss_order", map[string]any{"id": "ord-failed", "reason": "test"}, &o); msg != "" || o.Phase != "Dismissed" {
+		t.Fatalf("dismiss %q %+v", msg, o)
+	}
+	if msg := mcpCall(t, cs, "teardown_order", map[string]any{"id": "ord-ready", "reason": "test done"}, &o); msg != "" {
+		t.Fatal(msg)
+	}
+	if len(f.actions) != 2 || f.actions[0]["action"] != "cancel" || f.actions[1]["action"] != "dismiss" {
+		t.Fatalf("actions %v", f.actions)
+	}
+	if b := f.actions[0]["body"].(map[string]any); b["resourceVersion"] != "rv-ord-open" {
+		t.Errorf("cancel body %v", b)
+	}
+	if b := f.actions[1]["body"].(map[string]any); b["resourceVersion"] != "rv-ord-failed" || b["reason"] != "test" {
+		t.Errorf("dismiss body %v", b)
+	}
+	if len(f.teardowns) != 1 || f.teardowns[0]["resourceVersion"] != "rv-ord-ready" || f.teardowns[0]["reason"] != "test done" || f.teardowns[0]["autoMerge"] != nil {
+		t.Errorf("teardown body %v", f.teardowns)
+	}
+
+	// Refused before anyone is asked.
+	n, s := len(asked), sent()
+	for _, tc := range []struct {
+		tool, id, reason, want string
+	}{
+		{"cancel_order", "ord-ready", "", "teardown_order"},
+		{"teardown_order", "ord-open", "x", "cancel_order"},
+		{"teardown_order", "ord-gone", "x", "nothing to tear down"},
+		{"teardown_order", "ord-ready", "", "reason is required"},
+		{"dismiss_order", "ord-ready", "", "only Failed or Cancelled"},
+		{"cancel_order", "ord-missing", "", "not found"},
+	} {
+		if msg := mcpCall(t, cs, tc.tool, map[string]any{"id": tc.id, "reason": tc.reason}, &o); !strings.Contains(msg, tc.want) {
+			t.Errorf("%s %s: %q, want %q", tc.tool, tc.id, msg, tc.want)
+		}
+	}
+	if len(asked) != n || sent() != s {
+		t.Errorf("refusals asked %d / sent %d", len(asked)-n, sent()-s)
+	}
+}
+
+// A yes for one order does not cancel another.
+func TestMCPOrderActionBound(t *testing.T) {
+	f := setupOrderTest(t)
+	f.listItems = []map[string]any{mcpOrderIn("ord-a", "PROpen"), mcpOrderIn("ord-b", "PROpen")}
+	ctx := context.Background()
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := newMCPServer(resolveOrderService, false).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, &mcp.ClientOptions{
+		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+		ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			return &mcp.ElicitResult{Action: "accept"}, nil
+		},
+	}).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "cancel_order", Arguments: map[string]any{"id": "ord-a"}})
+	if err != nil || !res.NeedsInput() {
+		t.Fatalf("first call: %v %+v", err, res)
+	}
+	yes := mcp.InputResponseMap{"confirm": &mcp.ElicitResult{Action: "accept"}}
+	res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "cancel_order", Arguments: map[string]any{"id": "ord-b"}, InputResponses: yes, RequestState: res.RequestState})
+	if err != nil || !res.IsError || len(f.actions) != 0 {
+		t.Fatalf("other order cancelled: %v %+v (%v)", err, res, f.actions)
+	}
+}
+
+func TestOrdersDismiss(t *testing.T) {
+	f := setupOrderTest(t)
+	dismissReason = "test order"
+	t.Cleanup(func() { dismissReason = "" })
+	var out bytes.Buffer
+	if err := runOrdersDismiss(&out, "ord-failed"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "ord-failed is Dismissed") || len(f.actions) != 1 || f.actions[0]["body"].(map[string]any)["reason"] != "test order" {
+		t.Errorf("out %q actions %v", out.String(), f.actions)
 	}
 }

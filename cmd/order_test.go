@@ -45,7 +45,8 @@ type fakeOrderService struct {
 	listQueries []string
 	listStatus  int // non-zero: GET /orders answers this status
 
-	msgQueries []string // GET /messages (mcp_test.go)
+	msgQueries []string         // GET /messages (mcp_test.go)
+	actions    []map[string]any // POST cancel/dismiss: action, id, body
 }
 
 // vmCatalog is the vm template as the order service's catalog serves it:
@@ -288,6 +289,23 @@ func (f *fakeOrderService) handler(t *testing.T) http.Handler {
 		})
 	}
 	// ord-td: a teardown that goes through; ord-wd: one that is withdrawn.
+	// cancel and dismiss record their bodies (mcp_test.go) and answer the
+	// order in the phase they lead to.
+	for action, phase := range map[string]string{"cancel": "PROpen", "dismiss": "Dismissed"} {
+		mux.HandleFunc("POST /api/v1/orders/{id}/"+action, func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
+			f.actions = append(f.actions, map[string]any{"action": action, "id": r.PathValue("id"), "body": body})
+			f.mu.Unlock()
+			status := map[string]int{"cancel": 202, "dismiss": 200}[action]
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"metadata": map[string]any{"name": r.PathValue("id")},
+				"status":   map[string]any{"phase": phase},
+			})
+		})
+	}
 	mux.HandleFunc("POST /api/v1/orders/{id}/teardown", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)

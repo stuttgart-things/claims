@@ -41,7 +41,7 @@ go build -o claims .
 | `claims templates` | List the templates you can order (the order service's catalog, with their management clusters), or one template's parameters as your role sees them |
 | `claims order` | **The way to order:** through machinery-order-service, no git token, the service opens the PR |
 | `claims status` | Where do my orders stand: an overview of yours, or one order by ID or name (`--watch` follows it) |
-| `claims orders` | Follow orders: `list`, `get`, `watch`, `cancel`, `teardown` |
+| `claims orders` | Follow orders: `list`, `get`, `watch`, `cancel`, `teardown`, `dismiss` |
 | `claims clusters` | List the management clusters orders can go to |
 | `claims mcp` | Local MCP server (stdio) for agents: catalog, your orders, ordering after your confirmation, inbox |
 | `claims render` | Render claim templates, save locally or via Git PR (`--create-pr`: platform / emergency path, orders go through `claims order`) |
@@ -236,7 +236,8 @@ who runs it, so the agent sees and orders exactly what that person may (role
 profile, `orderRoles`, their orders). Tools: `list_templates`, `get_template`,
 `list_clusters`, `list_orders` (yours unless `all_visible`), `get_order` (with
 the usage text by part once Ready, the current parameters and the latest
-change), `order`, `change_order`, `list_messages`, `mark_message_read`.
+change), `order`, `change_order`, `cancel_order`, `teardown_order`,
+`dismiss_order`, `list_messages`, `mark_message_read`.
 
 `order` never sends anything on the agent's word alone: claims mcp asks you
 itself (MCP elicitation) with template, cluster, parameters and reason, and
@@ -246,7 +247,11 @@ confirmation to the client's tool approval instead. An order opens a pull
 request, never with auto-merge; templates with secrets stay with `claims
 render`. `change_order` changes changeable parameters of a Ready order the
 same way: you confirm the current and new values and the reason, it opens a
-change-claim pull request, never with auto-merge. Cancel, teardown and dismiss are not offered yet (#159). Endpoint and
+change-claim pull request, never with auto-merge. `cancel_order` (before the
+merge), `teardown_order` (after it: a delete-claim pull request, never with
+auto-merge, a reason is required) and `dismiss_order` (Failed or Cancelled,
+nothing left) ask you the same way, with the order as you saw it: if it moved
+before your yes, the service refuses (409). Endpoint and
 auth flags are the ones of `claims order`; stdout is the MCP protocol,
 warnings go to stderr.
 
