@@ -29,8 +29,10 @@ import (
 // A model only ever drafts an order: the order tool asks the person itself
 // (MCP elicitation) before anything is sent, unless --confirm=client hands
 // that to the client's tool approval. The same for change_order (a change of
-// a Ready order, machinery-order-service#67). No auto-merge. Cancel,
-// teardown and dismiss follow after the acceptance of order.
+// a Ready order, machinery-order-service#67) and for cancel_order,
+// teardown_order and dismiss_order, which also pin the order's
+// resourceVersion: an order that moved before the yes is refused (409).
+// No auto-merge.
 //
 // stdout belongs to the MCP protocol: nothing else may be written there.
 // Warnings go to stderr (warnOut).
@@ -48,13 +50,15 @@ The agent sees exactly what you see (role profile, orderRoles, your orders).
 Log in first with claims login; the server refreshes the token itself.
 
 Tools: list_templates, get_template, list_clusters, list_orders, get_order,
-order, change_order, list_messages, mark_message_read.
+order, change_order, cancel_order, teardown_order, dismiss_order,
+list_messages, mark_message_read.
 
-order and change_order ask you themselves before anything is sent (MCP
+order, change_order, cancel_order, teardown_order and dismiss_order ask you
+themselves before anything is sent (MCP
 elicitation): the agent drafts, you confirm. A client that cannot ask (no elicitation) gets a refusal,
 unless you start the server with --confirm=client, which leaves the
-confirmation to the client's tool approval. An order or a change only opens
-a pull request, never with auto-merge. Cancel, teardown and dismiss are not offered.`,
+confirmation to the client's tool approval. An order, a change or a teardown
+only opens a pull request, never with auto-merge.`,
 	Args: cobra.NoArgs,
 	RunE: func(c *cobra.Command, _ []string) error {
 		if mcpConfirm != "server" && mcpConfirm != "client" {
@@ -250,6 +254,108 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 		return nil, mcpChangeResultFrom(ctx, svc.client, o), nil
 	})
 
+	yes := true
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "cancel_order",
+		Description: "Withdraw an order before its pull request is merged (phase Ordered, Placed or PROpen): the service closes the PR and the order ends Cancelled. " +
+			"A merged order cannot be cancelled; use teardown_order. Before anything is sent the person is asked to confirm.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &yes, IdempotentHint: true},
+	}, func(_ context.Context, req *mcp.CallToolRequest, in mcpOrderActionInput) (*mcp.CallToolResult, mcpOrderSummary, error) {
+		svc, err := resolve()
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		o, err := mcpActionTarget(svc, in, "cancel")
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		body := orders.CancelRequest{ResourceVersion: o.Metadata.ResourceVersion}
+		if !clientConfirms {
+			text := fmt.Sprintf("Cancel order %s?\n\n%s\n\nThe service closes the pull request; nothing is built. The order ends Cancelled.", in.ID, mcpOrderLine(o))
+			ask, err := mcpAskConfirm(req, confirmState("cancel:"+in.ID, body), text, "a cancel", "nothing was cancelled",
+				"claims orders cancel", errors.New("the person did not confirm the cancel; nothing was cancelled"))
+			if ask != nil || err != nil {
+				return ask, mcpOrderSummary{}, err
+			}
+		}
+		o, err = svc.client.CancelWith(in.ID, body)
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		return nil, mcpOrderSummaryFrom(o), nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "teardown_order",
+		Description: "Remove what a merged order built: the service opens a delete-claim pull request; once a person (or an approver) merges it, " +
+			"the resource is deleted and its data is gone. Never auto-merges. Before an order is merged use cancel_order instead. " +
+			"Before anything is sent the person is asked to confirm. Follow it with get_order (phases TeardownPROpen, TearingDown, Deleted).",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &yes},
+	}, func(_ context.Context, req *mcp.CallToolRequest, in mcpOrderActionInput) (*mcp.CallToolResult, mcpOrderSummary, error) {
+		svc, err := resolve()
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		if strings.TrimSpace(in.Reason) == "" {
+			return nil, mcpOrderSummary{}, errors.New("reason is required: why it is torn down, in the person's words (shown in the pull request)")
+		}
+		o, err := mcpActionTarget(svc, in, "teardown")
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		body := orders.TeardownRequest{Reason: strings.TrimSpace(in.Reason), ResourceVersion: o.Metadata.ResourceVersion}
+		if !clientConfirms {
+			what := "what it built"
+			if n := o.XRName(); n != "" {
+				what = strings.TrimPrefix(o.XRKind()+" "+n, " ")
+			}
+			text := fmt.Sprintf("Tear down order %s?\n\n%s\nReason: %s\n\nThis opens a delete-claim pull request. Once it is merged, %s is deleted and its data is gone.",
+				in.ID, mcpOrderLine(o), body.Reason, what)
+			ask, err := mcpAskConfirm(req, confirmState("teardown:"+in.ID, body), text, "a teardown", "nothing was torn down",
+				"claims orders teardown", errors.New("the person did not confirm the teardown; nothing was torn down"))
+			if ask != nil || err != nil {
+				return ask, mcpOrderSummary{}, err
+			}
+		}
+		o, err = svc.client.Teardown(in.ID, body)
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		out := mcpOrderSummaryFrom(o)
+		out.PullRequest = o.TeardownPRURL()
+		return nil, out, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "dismiss_order",
+		Description: "Close a Failed or Cancelled order of which nothing is left (files, branches, PRs, resources): it ends Dismissed and leaves the default lists. " +
+			"The service checks that nothing is left and says what is. Before anything is sent the person is asked to confirm.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &no, IdempotentHint: true},
+	}, func(_ context.Context, req *mcp.CallToolRequest, in mcpOrderActionInput) (*mcp.CallToolResult, mcpOrderSummary, error) {
+		svc, err := resolve()
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		o, err := mcpActionTarget(svc, in, "dismiss")
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		body := orders.DismissRequest{Reason: strings.TrimSpace(in.Reason), ResourceVersion: o.Metadata.ResourceVersion}
+		if !clientConfirms {
+			text := fmt.Sprintf("Dismiss order %s?\n\n%s\n\nIt ends Dismissed and is hidden from the order lists; the service first checks that nothing of it is left.", in.ID, mcpOrderLine(o))
+			ask, err := mcpAskConfirm(req, confirmState("dismiss:"+in.ID, body), text, "a dismiss", "nothing was dismissed",
+				"claims orders dismiss", errors.New("the person did not confirm the dismiss; nothing was dismissed"))
+			if ask != nil || err != nil {
+				return ask, mcpOrderSummary{}, err
+			}
+		}
+		o, err = svc.client.Dismiss(in.ID, body)
+		if err != nil {
+			return nil, mcpOrderSummary{}, err
+		}
+		return nil, mcpOrderSummaryFrom(o), nil
+	})
+
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_messages",
 		Description: "List the person's inbox of order messages (PR open, Ready, Failed, teardown, ...), newest first.",
@@ -405,6 +511,63 @@ func mcpPrepareChange(svc *orderService, in mcpChangeRequest) (orders.ChangeRequ
 	return req, text, nil
 }
 
+// mcpActionTarget reads the order of a cancel, teardown or dismiss and
+// refuses phases the service would refuse anyway, before anyone is asked.
+// The confirmation then carries the order's resourceVersion: if the order
+// moves before the person says yes, the service answers 409.
+func mcpActionTarget(svc *orderService, in mcpOrderActionInput, action string) (*orders.Order, error) {
+	if in.ID == "" {
+		return nil, errors.New("id is required (list_orders)")
+	}
+	if len(in.Reason) > 500 {
+		return nil, errors.New("reason: at most 500 characters")
+	}
+	o, err := svc.client.Get(in.ID)
+	if err != nil {
+		return nil, err
+	}
+	phase := o.Phase()
+	beforeMerge := phase == "" || phase == "Ordered" || phase == "Placed" || phase == "PROpen"
+	switch action {
+	case "cancel":
+		if !beforeMerge {
+			if phase == "Cancelled" {
+				return nil, fmt.Errorf("order %s is Cancelled already", in.ID)
+			}
+			return nil, fmt.Errorf("order %s is %s: only an order before the merge (Ordered, Placed, PROpen) can be cancelled; a merged one is torn down (teardown_order)", in.ID, phase)
+		}
+	case "teardown":
+		switch {
+		case beforeMerge:
+			return nil, fmt.Errorf("order %s is %s: it is not merged yet, cancel it instead (cancel_order)", in.ID, phase)
+		case phase == "TeardownPROpen" || phase == "TearingDown":
+			return nil, fmt.Errorf("order %s is %s: a teardown runs already (get_order)", in.ID, phase)
+		case phase == "Deleted" || phase == "Cancelled" || phase == "Dismissed":
+			return nil, fmt.Errorf("order %s is %s: nothing to tear down", in.ID, phase)
+		}
+	case "dismiss":
+		if phase == "Dismissed" {
+			return nil, fmt.Errorf("order %s is Dismissed already", in.ID)
+		}
+		if phase != "Failed" && phase != "Cancelled" {
+			return nil, fmt.Errorf("order %s is %s: only Failed or Cancelled orders can be dismissed", in.ID, phase)
+		}
+	}
+	return o, nil
+}
+
+// mcpOrderLine names an order for a confirmation.
+func mcpOrderLine(o *orders.Order) string {
+	line := fmt.Sprintf("%s on %s, phase %s", o.Spec.Template, o.Spec.Placement.ManagementCluster, o.Phase())
+	if n := o.Name(); n != "" {
+		line = n + ": " + line
+	}
+	if pr := o.PRURL(); pr != "" {
+		line += "\nPull request: " + pr
+	}
+	return line
+}
+
 // mcpOrderText is what the person confirms.
 func mcpOrderText(req orders.CreateRequest) string {
 	var b strings.Builder
@@ -514,6 +677,11 @@ type mcpChangeRequest struct {
 	Reason     string         `json:"reason" jsonschema:"why the order changes, in the person's words; shown in the pull request"`
 	Reboot     string         `json:"reboot,omitempty" jsonschema:"VM resize only: when the new size reaches the guest (restart, grow filesystems): evening (default, 19:00-22:00 Europe/Berlin), now (right after the merge), at (with reboot_at) or none (the person restarts the VM)"`
 	RebootAt   string         `json:"reboot_at,omitempty" jsonschema:"with reboot at: start time, RFC 3339 with offset, at most 30 days ahead"`
+}
+
+type mcpOrderActionInput struct {
+	ID     string `json:"id" jsonschema:"the order ID (ord-...)"`
+	Reason string `json:"reason,omitempty" jsonschema:"why, in the person's words; required for teardown_order (shown in the pull request), optional otherwise"`
 }
 
 type mcpMessagesInput struct {

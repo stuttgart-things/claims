@@ -683,6 +683,28 @@ func (c *Client) Get(id string) (*Order, error) {
 type TeardownRequest struct {
 	Reason    string `json:"reason,omitempty"`
 	AutoMerge bool   `json:"autoMerge,omitempty"`
+	// ResourceVersion, when set, must still be the order's (409 otherwise).
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+}
+
+// DismissRequest is the body of POST /api/v1/orders/{id}/dismiss.
+type DismissRequest struct {
+	Reason string `json:"reason,omitempty"`
+	// ResourceVersion, when set, must still be the order's (409 otherwise).
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+}
+
+// Dismiss closes a Failed or Cancelled order of which nothing is left
+// : phase Dismissed, hidden from the default
+// lists. The service checks itself that no file, branch, PR or XR of the
+// order is left (409 names what is) and answers 200 for an order that is
+// Dismissed already.
+func (c *Client) Dismiss(id string, req DismissRequest) (*Order, error) {
+	raw, err := c.do(http.MethodPost, "/api/v1/orders/"+url.PathEscape(id)+"/dismiss", req, http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	return decodeOrder(raw)
 }
 
 // Teardown asks to remove what a merged order built: the service opens a
@@ -781,7 +803,22 @@ func (c *Client) Reject(id string, req RejectRequest) (*Order, error) {
 
 // Cancel asks to withdraw an order (before its merge).
 func (c *Client) Cancel(id string) (*Order, error) {
-	raw, err := c.do(http.MethodPost, "/api/v1/orders/"+url.PathEscape(id)+"/cancel", nil, http.StatusAccepted)
+	return c.CancelWith(id, CancelRequest{})
+}
+
+// CancelRequest is the body of POST /api/v1/orders/{id}/cancel.
+type CancelRequest struct {
+	// ResourceVersion, when set, must still be the order's (409 otherwise).
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+}
+
+// CancelWith is Cancel with a body (resourceVersion).
+func (c *Client) CancelWith(id string, req CancelRequest) (*Order, error) {
+	var body any
+	if req != (CancelRequest{}) {
+		body = req
+	}
+	raw, err := c.do(http.MethodPost, "/api/v1/orders/"+url.PathEscape(id)+"/cancel", body, http.StatusAccepted)
 	if err != nil {
 		var ae *templates.APIError
 		// 200: it was cancelled already.
