@@ -1,3 +1,10 @@
+# [0.43.0](https://github.com/stuttgart-things/claims/compare/v0.42.1...v0.43.0) (2026-12-23)
+
+
+### Features
+
+* **mcp:** cancel_order, teardown_order, dismiss_order ([#159](https://github.com/stuttgart-things/claims/issues/159)) ([#180](https://github.com/stuttgart-things/claims/issues/180)) ([18afe63](https://github.com/stuttgart-things/claims/commit/18afe63b813f851f9b46adede6afbb2707d074f9))
+
 ## [0.42.1](https://github.com/stuttgart-things/claims/compare/v0.42.0...v0.42.1) (2026-12-21)
 
 
