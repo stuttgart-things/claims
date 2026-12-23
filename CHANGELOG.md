@@ -1,3 +1,10 @@
+## [0.43.1](https://github.com/stuttgart-things/claims/compare/v0.43.0...v0.43.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **mcp:** put the consequence first in the confirmations, ask for the teardown reason ([#182](https://github.com/stuttgart-things/claims/issues/182)) ([#184](https://github.com/stuttgart-things/claims/issues/184)) ([5512132](https://github.com/stuttgart-things/claims/commit/5512132e2df53ddb5b2771436409fd8248a6fef8))
+
 # [0.43.0](https://github.com/stuttgart-things/claims/compare/v0.42.1...v0.43.0) (2026-12-23)
 
 
