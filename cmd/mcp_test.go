@@ -498,9 +498,9 @@ func testMCPOrderActions(t *testing.T) {
 	for _, tc := range []struct {
 		tool, id, reason, want string
 	}{
-		{"cancel_order", "ord-open", "", "Cancel order ord-open?"},
-		{"teardown_order", "ord-ready", "test done", "Once it is merged, NativeProxmoxVM web is deleted"},
-		{"dismiss_order", "ord-failed", "", "Dismiss order ord-failed?"},
+		{"cancel_order", "ord-open", "", "Cancel order ord-open? Its pull request is closed, nothing is built."},
+		{"teardown_order", "ord-ready", "test done", "Tear down NativeProxmoxVM web? Its data will be gone."},
+		{"dismiss_order", "ord-failed", "", "Dismiss order ord-failed? It is hidden from the order lists."},
 	} {
 		args := map[string]any{"id": tc.id, "reason": tc.reason}
 		var o mcpOrderSummary
@@ -511,8 +511,15 @@ func testMCPOrderActions(t *testing.T) {
 		if sent() != 0 {
 			t.Fatalf("%s sent despite decline", tc.tool)
 		}
-		if last := asked[len(asked)-1]; !strings.Contains(last, tc.want) || !strings.Contains(last, "vm on mc-a") {
+		// Clients fold the message: the consequence is the first line, the
+		// reason of a teardown the second, no blank lines (claims#182).
+		last := asked[len(asked)-1]
+		lines := strings.Split(last, "\n")
+		if lines[0] != tc.want || !strings.Contains(last, "vm on mc-a") || strings.Contains(last, "\n\n") {
 			t.Errorf("%s asked:\n%s", tc.tool, last)
+		}
+		if tc.tool == "teardown_order" && lines[1] != "Reason: test done" {
+			t.Errorf("teardown reason is not the second line:\n%s", last)
 		}
 	}
 
