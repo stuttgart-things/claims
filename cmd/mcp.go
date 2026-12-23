@@ -271,7 +271,7 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 		}
 		body := orders.CancelRequest{ResourceVersion: o.Metadata.ResourceVersion}
 		if !clientConfirms {
-			text := fmt.Sprintf("Cancel order %s?\n\n%s\n\nThe service closes the pull request; nothing is built. The order ends Cancelled.", in.ID, mcpOrderLine(o))
+			text := fmt.Sprintf("Cancel order %s? Its pull request is closed, nothing is built.\n%s\nThe order ends Cancelled.", in.ID, mcpOrderLine(o))
 			ask, err := mcpAskConfirm(req, confirmState("cancel:"+in.ID, body), text, "a cancel", "nothing was cancelled",
 				"claims orders cancel", errors.New("the person did not confirm the cancel; nothing was cancelled"))
 			if ask != nil || err != nil {
@@ -289,6 +289,7 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 		Name: "teardown_order",
 		Description: "Remove what a merged order built: the service opens a delete-claim pull request; once a person (or an approver) merges it, " +
 			"the resource is deleted and its data is gone. Never auto-merges. Before an order is merged use cancel_order instead. " +
+			"The reason is the person's: if they gave none, ask them for it first; never make one up or derive it from the order. " +
 			"Before anything is sent the person is asked to confirm. Follow it with get_order (phases TeardownPROpen, TearingDown, Deleted).",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &yes},
 	}, func(_ context.Context, req *mcp.CallToolRequest, in mcpOrderActionInput) (*mcp.CallToolResult, mcpOrderSummary, error) {
@@ -297,7 +298,7 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 			return nil, mcpOrderSummary{}, err
 		}
 		if strings.TrimSpace(in.Reason) == "" {
-			return nil, mcpOrderSummary{}, errors.New("reason is required: why it is torn down, in the person's words (shown in the pull request)")
+			return nil, mcpOrderSummary{}, errors.New("reason is required: ask the person why it is torn down and pass their words (shown in the pull request)")
 		}
 		o, err := mcpActionTarget(svc, in, "teardown")
 		if err != nil {
@@ -305,12 +306,7 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 		}
 		body := orders.TeardownRequest{Reason: strings.TrimSpace(in.Reason), ResourceVersion: o.Metadata.ResourceVersion}
 		if !clientConfirms {
-			what := "what it built"
-			if n := o.XRName(); n != "" {
-				what = strings.TrimPrefix(o.XRKind()+" "+n, " ")
-			}
-			text := fmt.Sprintf("Tear down order %s?\n\n%s\nReason: %s\n\nThis opens a delete-claim pull request. Once it is merged, %s is deleted and its data is gone.",
-				in.ID, mcpOrderLine(o), body.Reason, what)
+			text := mcpTeardownText(o, in.ID, body.Reason)
 			ask, err := mcpAskConfirm(req, confirmState("teardown:"+in.ID, body), text, "a teardown", "nothing was torn down",
 				"claims orders teardown", errors.New("the person did not confirm the teardown; nothing was torn down"))
 			if ask != nil || err != nil {
@@ -342,7 +338,7 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 		}
 		body := orders.DismissRequest{Reason: strings.TrimSpace(in.Reason), ResourceVersion: o.Metadata.ResourceVersion}
 		if !clientConfirms {
-			text := fmt.Sprintf("Dismiss order %s?\n\n%s\n\nIt ends Dismissed and is hidden from the order lists; the service first checks that nothing of it is left.", in.ID, mcpOrderLine(o))
+			text := fmt.Sprintf("Dismiss order %s? It is hidden from the order lists.\n%s\nIt ends Dismissed; the service first checks that nothing of it is left.", in.ID, mcpOrderLine(o))
 			ask, err := mcpAskConfirm(req, confirmState("dismiss:"+in.ID, body), text, "a dismiss", "nothing was dismissed",
 				"claims orders dismiss", errors.New("the person did not confirm the dismiss; nothing was dismissed"))
 			if ask != nil || err != nil {
@@ -556,12 +552,28 @@ func mcpActionTarget(svc *orderService, in mcpOrderActionInput, action string) (
 	return o, nil
 }
 
-// mcpOrderLine names an order for a confirmation.
-func mcpOrderLine(o *orders.Order) string {
-	line := fmt.Sprintf("%s on %s, phase %s", o.Spec.Template, o.Spec.Placement.ManagementCluster, o.Phase())
-	if n := o.Name(); n != "" {
-		line = n + ": " + line
+// Confirmation texts start with what happens: clients fold a long message
+// (Claude Code shows about three lines and cuts long ones), so the
+// consequence is in the first line and there are no blank lines (claims#182).
+
+// mcpTeardownText is what the person confirms for a teardown: what is
+// deleted, then why, then the order.
+func mcpTeardownText(o *orders.Order, id, reason string) string {
+	what := "what order " + id + " built"
+	if n := o.XRName(); n != "" {
+		what = strings.TrimPrefix(o.XRKind()+" "+n, " ")
 	}
+	return fmt.Sprintf("Tear down %s? Its data will be gone.\nReason: %s\nOrder %s, %s\nThis opens a delete-claim pull request; the deletion starts once it is merged.",
+		what, strings.Join(strings.Fields(reason), " "), id, mcpOrderLine(o))
+}
+
+// mcpOrderLine names an order for a confirmation, the phase first.
+func mcpOrderLine(o *orders.Order) string {
+	line := fmt.Sprintf("phase %s: ", o.Phase())
+	if n := o.Name(); n != "" {
+		line += n + ", "
+	}
+	line += o.Spec.Template + " on " + o.Spec.Placement.ManagementCluster
 	if pr := o.PRURL(); pr != "" {
 		line += "\nPull request: " + pr
 	}
@@ -681,7 +693,7 @@ type mcpChangeRequest struct {
 
 type mcpOrderActionInput struct {
 	ID     string `json:"id" jsonschema:"the order ID (ord-...)"`
-	Reason string `json:"reason,omitempty" jsonschema:"why, in the person's words; required for teardown_order (shown in the pull request), optional otherwise"`
+	Reason string `json:"reason,omitempty" jsonschema:"why, in the person's words; required for teardown_order (shown in the pull request): ask the person if they gave none, never make one up; optional otherwise"`
 }
 
 type mcpMessagesInput struct {
