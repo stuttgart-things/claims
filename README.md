@@ -250,8 +250,8 @@ same way: you confirm the current and new values and the reason, it opens a
 change-claim pull request, never with auto-merge. `cancel_order` (before the
 merge), `teardown_order` (after it: a delete-claim pull request, never with
 auto-merge, a reason is required) and `dismiss_order` (Failed or Cancelled,
-nothing left) ask you the same way, with the order as you saw it: if it moved
-before your yes, the service refuses (409). Endpoint and
+nothing left) ask you the same way, with the order as you saw it: if its phase
+or spec changed before your yes, nothing is sent. Endpoint and
 auth flags are the ones of `claims order`; stdout is the MCP protocol,
 warnings go to stderr.
 
