@@ -92,6 +92,9 @@ type Order struct {
 		Name              string    `json:"name"`
 		CreationTimestamp time.Time `json:"creationTimestamp"`
 		ResourceVersion   string    `json:"resourceVersion,omitempty"`
+		// Generation counts the changes of the spec; unlike ResourceVersion
+		// it stays when only the status is written.
+		Generation int64 `json:"generation,omitempty"`
 	} `json:"metadata"`
 	Spec struct {
 		Template string `json:"template"`

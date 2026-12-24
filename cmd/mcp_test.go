@@ -351,7 +351,7 @@ func TestMCPMessages(t *testing.T) {
 
 // change_order (machinery-order-service#67): checked against the order and
 // its template, confirmed by the person with current and new values, sent
-// with the resourceVersion that was shown; never auto-merged.
+// with the resourceVersion read after the yes; never auto-merged.
 func TestMCPChangeOrder(t *testing.T) {
 	f := setupOrderTest(t)
 	var asked []string
@@ -391,7 +391,7 @@ func TestMCPChangeOrder(t *testing.T) {
 	if len(f.changes) != 0 || len(asked) != 1 {
 		t.Fatalf("declined change sent (%d) or not asked (%d)", len(f.changes), len(asked))
 	}
-	for _, want := range []string{"Change order ord-ch (vm on", "size: medium -> large", "Reason: needs more memory", "VM restarts and grows its filesystems this evening"} {
+	for _, want := range []string{"Change order ord-ch?\nsize: medium -> large\nReason: needs more memory\n", "size: medium -> large", "Reason: needs more memory", "VM restarts and grows its filesystems this evening"} {
 		if !strings.Contains(asked[0], want) {
 			t.Errorf("confirmation lacks %q:\n%s", want, asked[0])
 		}
@@ -498,9 +498,9 @@ func testMCPOrderActions(t *testing.T) {
 	for _, tc := range []struct {
 		tool, id, reason, want string
 	}{
-		{"cancel_order", "ord-open", "", "Cancel order ord-open? Its pull request is closed, nothing is built."},
-		{"teardown_order", "ord-ready", "test done", "Tear down NativeProxmoxVM web? Its data will be gone."},
-		{"dismiss_order", "ord-failed", "", "Dismiss order ord-failed? It is hidden from the order lists."},
+		{"cancel_order", "ord-open", "", "Cancel order ord-open?\nweb, PROpen, mc-a\nNothing is built, its PR is closed."},
+		{"teardown_order", "ord-ready", "test done", "Delete web and its data?\nReason: test done\nord-ready, Ready, mc-a"},
+		{"dismiss_order", "ord-failed", "", "Dismiss order ord-failed?\nweb, Failed, mc-a\nIt is hidden from the order lists."},
 	} {
 		args := map[string]any{"id": tc.id, "reason": tc.reason}
 		var o mcpOrderSummary
@@ -511,15 +511,11 @@ func testMCPOrderActions(t *testing.T) {
 		if sent() != 0 {
 			t.Fatalf("%s sent despite decline", tc.tool)
 		}
-		// Clients fold the message: the consequence is the first line, the
-		// reason of a teardown the second, no blank lines (claims#182).
+		// Clients show three short lines: they say it all, the details
+		// follow, no blank lines (claims#182, claims#186).
 		last := asked[len(asked)-1]
-		lines := strings.Split(last, "\n")
-		if lines[0] != tc.want || !strings.Contains(last, "vm on mc-a") || strings.Contains(last, "\n\n") {
+		if !strings.HasPrefix(last, tc.want+"\n") || !strings.Contains(last, "Kind: NativeProxmoxVM, template: vm\nPull request: https://example.com/pr/9") || strings.Contains(last, "\n\n") {
 			t.Errorf("%s asked:\n%s", tc.tool, last)
-		}
-		if tc.tool == "teardown_order" && lines[1] != "Reason: test done" {
-			t.Errorf("teardown reason is not the second line:\n%s", last)
 		}
 	}
 
@@ -597,6 +593,59 @@ func TestMCPOrderActionBound(t *testing.T) {
 	res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "cancel_order", Arguments: map[string]any{"id": "ord-b"}, InputResponses: yes, RequestState: res.RequestState})
 	if err != nil || !res.IsError || len(f.actions) != 0 {
 		t.Fatalf("other order cancelled: %v %+v (%v)", err, res, f.actions)
+	}
+}
+
+// The service writes the live status of an order while the dialog is open:
+// a new resourceVersion alone does not void the yes, a real change does
+// (claims#185).
+func TestMCPOrderActionMoved(t *testing.T) {
+	for _, v := range []string{"", "2025-06-18"} {
+		for _, tc := range []struct{ tool, phase, other string }{
+			{"cancel_order", "PROpen", "Placed"},
+			{"teardown_order", "Ready", "Failed"},
+			{"dismiss_order", "Failed", "Cancelled"},
+		} {
+			for name, move := range map[string]struct {
+				do      func(o map[string]any)
+				refused bool
+			}{
+				"status write": {func(o map[string]any) {}, false},
+				"spec":         {func(o map[string]any) { o["metadata"].(map[string]any)["generation"] = 2 }, true},
+				"phase":        {func(o map[string]any) { o["status"].(map[string]any)["phase"] = tc.other }, true},
+			} {
+				t.Run(tc.tool+" "+name+" "+v, func(t *testing.T) {
+					mcpProtocol = v
+					t.Cleanup(func() { mcpProtocol = "" })
+					f := setupOrderTest(t)
+					f.listItems = []map[string]any{mcpOrderIn("ord-x", tc.phase)}
+					f.listItems[0]["metadata"].(map[string]any)["generation"] = 1
+					cs := mcpSessionWith(t, false, func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						f.listItems[0]["metadata"].(map[string]any)["resourceVersion"] = "rv-new"
+						move.do(f.listItems[0])
+						return &mcp.ElicitResult{Action: "accept"}, nil
+					})
+					var o mcpOrderSummary
+					msg := mcpCall(t, cs, tc.tool, map[string]any{"id": "ord-x", "reason": "test done"}, &o)
+					var sent []map[string]any
+					sent = append(sent, f.teardowns...)
+					for _, a := range f.actions {
+						sent = append(sent, a["body"].(map[string]any))
+					}
+					if move.refused {
+						if !strings.Contains(msg, "does not match this request") || len(sent) != 0 {
+							t.Errorf("moved order: %q, sent %v", msg, sent)
+						}
+						return
+					}
+					if msg != "" || len(sent) != 1 || sent[0]["resourceVersion"] != "rv-new" {
+						t.Errorf("status write: %q, sent %v", msg, sent)
+					}
+				})
+			}
+		}
 	}
 }
 

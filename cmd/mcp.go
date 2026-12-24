@@ -236,18 +236,19 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 		if err != nil {
 			return nil, mcpChangeResult{}, err
 		}
-		change, text, err := mcpPrepareChange(svc, in)
+		o, change, text, err := mcpPrepareChange(svc, in)
 		if err != nil {
 			return nil, mcpChangeResult{}, err
 		}
 		if !clientConfirms {
-			ask, err := mcpAskConfirm(req, confirmState("change:"+in.ID, change), text, "a change", "nothing was changed",
+			ask, err := mcpAskConfirm(req, confirmOrderState("change", o, text, change), text, "a change", "nothing was changed",
 				"claims orders change", errChangeNotConfirmed)
 			if ask != nil || err != nil {
 				return ask, mcpChangeResult{}, err
 			}
 		}
-		o, err := svc.client.Change(in.ID, change)
+		change.ResourceVersion = o.Metadata.ResourceVersion
+		o, err = svc.client.Change(in.ID, change)
 		if err != nil {
 			return nil, mcpChangeResult{}, err
 		}
@@ -269,15 +270,16 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 		if err != nil {
 			return nil, mcpOrderSummary{}, err
 		}
-		body := orders.CancelRequest{ResourceVersion: o.Metadata.ResourceVersion}
+		body := orders.CancelRequest{}
 		if !clientConfirms {
-			text := fmt.Sprintf("Cancel order %s? Its pull request is closed, nothing is built.\n%s\nThe order ends Cancelled.", in.ID, mcpOrderLine(o))
-			ask, err := mcpAskConfirm(req, confirmState("cancel:"+in.ID, body), text, "a cancel", "nothing was cancelled",
+			text := mcpCancelText(o, in.ID)
+			ask, err := mcpAskConfirm(req, confirmOrderState("cancel", o, text, body), text, "a cancel", "nothing was cancelled",
 				"claims orders cancel", errors.New("the person did not confirm the cancel; nothing was cancelled"))
 			if ask != nil || err != nil {
 				return ask, mcpOrderSummary{}, err
 			}
 		}
+		body.ResourceVersion = o.Metadata.ResourceVersion
 		o, err = svc.client.CancelWith(in.ID, body)
 		if err != nil {
 			return nil, mcpOrderSummary{}, err
@@ -304,15 +306,16 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 		if err != nil {
 			return nil, mcpOrderSummary{}, err
 		}
-		body := orders.TeardownRequest{Reason: strings.TrimSpace(in.Reason), ResourceVersion: o.Metadata.ResourceVersion}
+		body := orders.TeardownRequest{Reason: strings.TrimSpace(in.Reason)}
 		if !clientConfirms {
 			text := mcpTeardownText(o, in.ID, body.Reason)
-			ask, err := mcpAskConfirm(req, confirmState("teardown:"+in.ID, body), text, "a teardown", "nothing was torn down",
+			ask, err := mcpAskConfirm(req, confirmOrderState("teardown", o, text, body), text, "a teardown", "nothing was torn down",
 				"claims orders teardown", errors.New("the person did not confirm the teardown; nothing was torn down"))
 			if ask != nil || err != nil {
 				return ask, mcpOrderSummary{}, err
 			}
 		}
+		body.ResourceVersion = o.Metadata.ResourceVersion
 		o, err = svc.client.Teardown(in.ID, body)
 		if err != nil {
 			return nil, mcpOrderSummary{}, err
@@ -336,15 +339,16 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 		if err != nil {
 			return nil, mcpOrderSummary{}, err
 		}
-		body := orders.DismissRequest{Reason: strings.TrimSpace(in.Reason), ResourceVersion: o.Metadata.ResourceVersion}
+		body := orders.DismissRequest{Reason: strings.TrimSpace(in.Reason)}
 		if !clientConfirms {
-			text := fmt.Sprintf("Dismiss order %s? It is hidden from the order lists.\n%s\nIt ends Dismissed; the service first checks that nothing of it is left.", in.ID, mcpOrderLine(o))
-			ask, err := mcpAskConfirm(req, confirmState("dismiss:"+in.ID, body), text, "a dismiss", "nothing was dismissed",
+			text := mcpDismissText(o, in.ID)
+			ask, err := mcpAskConfirm(req, confirmOrderState("dismiss", o, text, body), text, "a dismiss", "nothing was dismissed",
 				"claims orders dismiss", errors.New("the person did not confirm the dismiss; nothing was dismissed"))
 			if ask != nil || err != nil {
 				return ask, mcpOrderSummary{}, err
 			}
 		}
+		body.ResourceVersion = o.Metadata.ResourceVersion
 		o, err = svc.client.Dismiss(in.ID, body)
 		if err != nil {
 			return nil, mcpOrderSummary{}, err
@@ -443,52 +447,51 @@ func mcpPrepareOrder(svc *orderService, in mcpOrderRequest) (orders.CreateReques
 }
 
 // mcpPrepareChange checks a change against the order and its template
-// (as claims orders change does) and returns the request and the text the
-// person confirms. The request carries the order's resourceVersion, so a
-// confirmation is for the order as it was shown.
-func mcpPrepareChange(svc *orderService, in mcpChangeRequest) (orders.ChangeRequest, string, error) {
+// (as claims orders change does) and returns the order, the request (without
+// resourceVersion, see confirmOrderState) and the text the person confirms.
+func mcpPrepareChange(svc *orderService, in mcpChangeRequest) (*orders.Order, orders.ChangeRequest, string, error) {
 	req := orders.ChangeRequest{Reason: strings.TrimSpace(in.Reason)}
 	if in.ID == "" {
-		return req, "", errors.New("id is required (list_orders)")
+		return nil, req, "", errors.New("id is required (list_orders)")
 	}
 	if req.Reason == "" {
-		return req, "", errors.New("reason is required: why the order changes, in the person's words (shown in the pull request)")
+		return nil, req, "", errors.New("reason is required: why the order changes, in the person's words (shown in the pull request)")
 	}
 	if len(in.Parameters) == 0 {
-		return req, "", errors.New("parameters: name at least one parameter to change (get_template shows the changeable ones)")
+		return nil, req, "", errors.New("parameters: name at least one parameter to change (get_template shows the changeable ones)")
 	}
 	if err := refuseServiceParams(in.Parameters); err != nil {
-		return req, "", fmt.Errorf("%s", strings.ReplaceAll(err.Error(), "--cluster", "the order's management cluster"))
+		return nil, req, "", fmt.Errorf("%s", strings.ReplaceAll(err.Error(), "--cluster", "the order's management cluster"))
 	}
 	o, err := svc.client.Get(in.ID)
 	if err != nil {
-		return req, "", err
+		return nil, req, "", err
 	}
 	if o.Phase() != "Ready" {
-		return req, "", fmt.Errorf("order %s is %s: only a Ready order can be changed", in.ID, o.Phase())
+		return nil, req, "", fmt.Errorf("order %s is %s: only a Ready order can be changed", in.ID, o.Phase())
 	}
 	ct, err := svc.catalog.Template(o.Spec.Template)
 	if err != nil {
-		return req, "", fmt.Errorf("reading template %s: %w", o.Spec.Template, err)
+		return nil, req, "", fmt.Errorf("reading template %s: %w", o.Spec.Template, err)
 	}
 	p := typedParams(&ct.Template, in.Parameters)
 	if err := checkChangeable(&ct.Template, p); err != nil {
-		return req, "", err
+		return nil, req, "", err
 	}
 	cur := o.CurrentParameters()
 	for k, v := range p {
 		if c, ok := cur[k]; ok && valueText(c) == valueText(v) {
-			return req, "", fmt.Errorf("%s is %v already", k, v)
+			return nil, req, "", fmt.Errorf("%s is %v already", k, v)
 		}
 	}
-	req.Parameters, req.ResourceVersion = p, o.Metadata.ResourceVersion
+	req.Parameters = p
 	restart := ""
 	if in.Reboot != "" || in.RebootAt != "" {
 		if !o.Resizable() {
-			return req, "", fmt.Errorf("reboot: only for a VM order (%s is not)", in.ID)
+			return nil, req, "", fmt.Errorf("reboot: only for a VM order (%s is not)", in.ID)
 		}
 		if req.Reboot, req.RebootAt, err = rebootRequest(in.Reboot, in.RebootAt); err != nil {
-			return req, "", err
+			return nil, req, "", err
 		}
 	}
 	if o.Resizable() {
@@ -497,20 +500,21 @@ func mcpPrepareChange(svc *orderService, in mcpChangeRequest) (orders.ChangeRequ
 		if req.RebootAt != nil {
 			when = "from " + req.RebootAt.Format("2006-01-02 15:04 MST")
 		}
-		restart = "\n\nIf the size changes, the VM restarts and grows its filesystems " + when + "."
+		restart = "\nIf the size changes, the VM restarts and grows its filesystems " + when + "."
 		if req.Reboot == "none" {
-			restart = "\n\nThe service does not restart the VM: restart it and grow its filesystems yourself once the change is applied."
+			restart = "\nThe service does not restart the VM: restart it and grow its filesystems yourself once the change is applied."
 		}
 	}
-	text := fmt.Sprintf("Change order %s (%s on %s)?\n\n%s\n\nReason: %s%s\n\nThis opens a change-claim pull request; the change is applied once someone merges it.",
-		in.ID, o.Spec.Template, o.Spec.Placement.ManagementCluster, changeSummary(cur, p), req.Reason, restart)
-	return req, text, nil
+	text := fmt.Sprintf("Change order %s?\n%s\nReason: %s%s\n%s\n%s\nThis opens a change-claim pull request; the change is applied once someone merges it.",
+		in.ID, changeSummary(cur, p), oneLine(req.Reason), restart, mcpOrderLine(o), mcpOrderDetails(o))
+	return o, req, text, nil
 }
 
 // mcpActionTarget reads the order of a cancel, teardown or dismiss and
 // refuses phases the service would refuse anyway, before anyone is asked.
-// The confirmation then carries the order's resourceVersion: if the order
-// moves before the person says yes, the service answers 409.
+// It is read again after the yes: confirmOrderState refuses an order that
+// moved since it was shown, and the request carries the resourceVersion just
+// read, so the service answers 409 if it moves after that.
 func mcpActionTarget(svc *orderService, in mcpOrderActionInput, action string) (*orders.Order, error) {
 	if in.ID == "" {
 		return nil, errors.New("id is required (list_orders)")
@@ -552,28 +556,52 @@ func mcpActionTarget(svc *orderService, in mcpOrderActionInput, action string) (
 	return o, nil
 }
 
-// Confirmation texts start with what happens: clients fold a long message
-// (Claude Code shows about three lines and cuts long ones), so the
-// consequence is in the first line and there are no blank lines (claims#182).
+// Confirmation texts: clients fold a long message (Claude Code shows three
+// lines and, in a narrow terminal, cuts each after about 40 characters). So
+// the first three short lines say what happens to what, why and where, there
+// are no blank lines, and details follow below (claims#182, claims#186).
 
 // mcpTeardownText is what the person confirms for a teardown: what is
 // deleted, then why, then the order.
 func mcpTeardownText(o *orders.Order, id, reason string) string {
-	what := "what order " + id + " built"
-	if n := o.XRName(); n != "" {
-		what = strings.TrimPrefix(o.XRKind()+" "+n, " ")
+	what := o.XRName()
+	if what == "" {
+		what = "what it built"
 	}
-	return fmt.Sprintf("Tear down %s? Its data will be gone.\nReason: %s\nOrder %s, %s\nThis opens a delete-claim pull request; the deletion starts once it is merged.",
-		what, strings.Join(strings.Fields(reason), " "), id, mcpOrderLine(o))
+	return fmt.Sprintf("Delete %s and its data?\nReason: %s\n%s, %s, %s\n%s\nThis opens a delete-claim pull request; the deletion starts once it is merged.",
+		what, oneLine(reason), id, o.Phase(), o.Spec.Placement.ManagementCluster, mcpOrderDetails(o))
 }
 
-// mcpOrderLine names an order for a confirmation, the phase first.
+// mcpCancelText is what the person confirms for a cancel.
+func mcpCancelText(o *orders.Order, id string) string {
+	return fmt.Sprintf("Cancel order %s?\n%s\nNothing is built, its PR is closed.\n%s\nThe order ends Cancelled.",
+		id, mcpOrderLine(o), mcpOrderDetails(o))
+}
+
+// mcpDismissText is what the person confirms for a dismiss.
+func mcpDismissText(o *orders.Order, id string) string {
+	return fmt.Sprintf("Dismiss order %s?\n%s\nIt is hidden from the order lists.\n%s\nIt ends Dismissed; the service first checks that nothing of it is left.",
+		id, mcpOrderLine(o), mcpOrderDetails(o))
+}
+
+// oneLine keeps a person's text from adding lines to a confirmation.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// mcpOrderLine names an order in one short line: name, phase, cluster.
 func mcpOrderLine(o *orders.Order) string {
-	line := fmt.Sprintf("phase %s: ", o.Phase())
+	line := string(o.Phase()) + ", " + o.Spec.Placement.ManagementCluster
 	if n := o.Name(); n != "" {
-		line += n + ", "
+		line = n + ", " + line
 	}
-	line += o.Spec.Template + " on " + o.Spec.Placement.ManagementCluster
+	return line
+}
+
+// mcpOrderDetails is the rest: kind, template and pull request.
+func mcpOrderDetails(o *orders.Order) string {
+	line := "Template: " + o.Spec.Template
+	if k := o.XRKind(); k != "" {
+		line = "Kind: " + k + ", template: " + o.Spec.Template
+	}
 	if pr := o.PRURL(); pr != "" {
 		line += "\nPull request: " + pr
 	}
@@ -583,7 +611,7 @@ func mcpOrderLine(o *orders.Order) string {
 // mcpOrderText is what the person confirms.
 func mcpOrderText(req orders.CreateRequest) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Order %s on %s?\n\nReason: %s\n", req.Template, req.ManagementCluster, req.Reason)
+	fmt.Fprintf(&b, "Order %s on %s?\nReason: %s\n", req.Template, req.ManagementCluster, oneLine(req.Reason))
 	keys := make([]string, 0, len(req.Parameters))
 	for k := range req.Parameters {
 		keys = append(keys, k)
@@ -595,7 +623,7 @@ func mcpOrderText(req orders.CreateRequest) string {
 	for _, k := range keys {
 		fmt.Fprintf(&b, "  %s: %v\n", k, req.Parameters[k])
 	}
-	b.WriteString("\nThis opens a pull request; it is built once someone merges it.")
+	b.WriteString("This opens a pull request; it is built once someone merges it.")
 	return b.String()
 }
 
@@ -616,13 +644,22 @@ var confirmKey = func() []byte {
 }()
 
 // confirmState binds a confirmation to exactly the request it showed: kind
-// (order, change:<id>) and the request body.
+// (order, change:<id>, ...) and the body.
 func confirmState(kind string, body any) string {
 	raw, _ := json.Marshal(body) // maps marshal with sorted keys
 	m := hmac.New(sha256.New, confirmKey)
 	m.Write([]byte(kind + "\n"))
 	m.Write(raw)
 	return "confirm-" + kind + ":" + hex.EncodeToString(m.Sum(nil))
+}
+
+// confirmOrderState binds a confirmation to an order as the person saw it:
+// the text (with phase, reason and values), the request and the order's
+// generation. Not to its resourceVersion: the service writes the live status
+// of a Ready order every few minutes, and each write changes it (claims#185).
+// So body comes without it; set it after the yes.
+func confirmOrderState(action string, o *orders.Order, text string, body any) string {
+	return confirmState(action+":"+o.Metadata.Name, []any{o.Metadata.Generation, o.Phase(), text, body})
 }
 
 // mcpConfirmOrder asks the person through the client (a form elicitation
@@ -655,7 +692,7 @@ func mcpAskConfirm(req *mcp.CallToolRequest, state, text, what, nothing, cli str
 		}, nil
 	}
 	if !hmac.Equal([]byte(req.Params.RequestState), []byte(state)) {
-		return nil, fmt.Errorf("the confirmation does not match this request (it was given for other values); %s", nothing)
+		return nil, fmt.Errorf("the confirmation does not match this request (it was given for other values, or the order changed since); %s", nothing)
 	}
 	if r, ok := answer.(*mcp.ElicitResult); !ok || r.Action != "accept" {
 		return nil, declined
