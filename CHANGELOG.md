@@ -1,3 +1,10 @@
+## [0.43.2](https://github.com/stuttgart-things/claims/compare/v0.43.1...v0.43.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **mcp:** a live status write no longer voids a confirmation, short confirmation lines ([#187](https://github.com/stuttgart-things/claims/issues/187)) ([da4b241](https://github.com/stuttgart-things/claims/commit/da4b241e30c0a27379126aa3cb376a8e84058428)), closes [#185](https://github.com/stuttgart-things/claims/issues/185) [#186](https://github.com/stuttgart-things/claims/issues/186) [#185](https://github.com/stuttgart-things/claims/issues/185) [#186](https://github.com/stuttgart-things/claims/issues/186)
+
 ## [0.43.1](https://github.com/stuttgart-things/claims/compare/v0.43.0...v0.43.1) (2026-12-23)
 
 
