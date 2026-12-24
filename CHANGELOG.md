@@ -1,3 +1,10 @@
+## [0.43.3](https://github.com/stuttgart-things/claims/compare/v0.43.2...v0.43.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **mcp:** cancel_order takes no reason, dismiss_order names the tool to use instead ([#189](https://github.com/stuttgart-things/claims/issues/189)) ([75dc851](https://github.com/stuttgart-things/claims/commit/75dc851a08173eb9bffbeda4a43730cc11801e46)), closes [#183](https://github.com/stuttgart-things/claims/issues/183)
+
 ## [0.43.2](https://github.com/stuttgart-things/claims/compare/v0.43.1...v0.43.2) (2026-12-24)
 
 
