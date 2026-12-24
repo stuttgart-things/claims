@@ -502,7 +502,7 @@ func testMCPOrderActions(t *testing.T) {
 		{"teardown_order", "ord-ready", "test done", "Delete web and its data?\nReason: test done\nord-ready, Ready, mc-a"},
 		{"dismiss_order", "ord-failed", "", "Dismiss order ord-failed?\nweb, Failed, mc-a\nIt is hidden from the order lists."},
 	} {
-		args := map[string]any{"id": tc.id, "reason": tc.reason}
+		args := mcpActionArgs(tc.tool, tc.id, tc.reason)
 		var o mcpOrderSummary
 		answer = "decline"
 		if msg := mcpCall(t, cs, tc.tool, args, &o); !strings.Contains(msg, "did not confirm") {
@@ -552,16 +552,30 @@ func testMCPOrderActions(t *testing.T) {
 		{"teardown_order", "ord-open", "x", "cancel_order"},
 		{"teardown_order", "ord-gone", "x", "nothing to tear down"},
 		{"teardown_order", "ord-ready", "", "reason is required"},
-		{"dismiss_order", "ord-ready", "", "only Failed or Cancelled"},
+		{"dismiss_order", "ord-ready", "", "only Failed or Cancelled orders can be dismissed; tear it down to remove what it built (teardown_order)"},
+		{"dismiss_order", "ord-open", "", "only Failed or Cancelled orders can be dismissed; cancel it first (cancel_order)"},
 		{"cancel_order", "ord-missing", "", "not found"},
 	} {
-		if msg := mcpCall(t, cs, tc.tool, map[string]any{"id": tc.id, "reason": tc.reason}, &o); !strings.Contains(msg, tc.want) {
+		if msg := mcpCall(t, cs, tc.tool, mcpActionArgs(tc.tool, tc.id, tc.reason), &o); !strings.Contains(msg, tc.want) {
 			t.Errorf("%s %s: %q, want %q", tc.tool, tc.id, msg, tc.want)
 		}
+	}
+	// The service takes no reason for a cancel: refused, not dropped (claims#183).
+	if msg := mcpCall(t, cs, "cancel_order", map[string]any{"id": "ord-open", "reason": "x"}, &o); !strings.Contains(msg, "reason") {
+		t.Errorf("cancel with a reason: %q", msg)
 	}
 	if len(asked) != n || sent() != s {
 		t.Errorf("refusals asked %d / sent %d", len(asked)-n, sent()-s)
 	}
+}
+
+// mcpActionArgs are the arguments of an order action; a cancel takes no reason.
+func mcpActionArgs(tool, id, reason string) map[string]any {
+	args := map[string]any{"id": id}
+	if tool != "cancel_order" {
+		args["reason"] = reason
+	}
+	return args
 }
 
 // A yes for one order does not cancel another.
@@ -628,7 +642,7 @@ func TestMCPOrderActionMoved(t *testing.T) {
 						return &mcp.ElicitResult{Action: "accept"}, nil
 					})
 					var o mcpOrderSummary
-					msg := mcpCall(t, cs, tc.tool, map[string]any{"id": "ord-x", "reason": "test done"}, &o)
+					msg := mcpCall(t, cs, tc.tool, mcpActionArgs(tc.tool, "ord-x", "test done"), &o)
 					var sent []map[string]any
 					sent = append(sent, f.teardowns...)
 					for _, a := range f.actions {

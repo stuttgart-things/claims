@@ -259,14 +259,15 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "cancel_order",
 		Description: "Withdraw an order before its pull request is merged (phase Ordered, Placed or PROpen): the service closes the PR and the order ends Cancelled. " +
-			"A merged order cannot be cancelled; use teardown_order. Before anything is sent the person is asked to confirm.",
+			"A merged order cannot be cancelled; use teardown_order. Before anything is sent the person is asked to confirm. " +
+			"The answer may still show the phase before the cancel: follow it with get_order until it is Cancelled. The service keeps no reason for a cancel.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &yes, IdempotentHint: true},
-	}, func(_ context.Context, req *mcp.CallToolRequest, in mcpOrderActionInput) (*mcp.CallToolResult, mcpOrderSummary, error) {
+	}, func(_ context.Context, req *mcp.CallToolRequest, in mcpCancelInput) (*mcp.CallToolResult, mcpOrderSummary, error) {
 		svc, err := resolve()
 		if err != nil {
 			return nil, mcpOrderSummary{}, err
 		}
-		o, err := mcpActionTarget(svc, in, "cancel")
+		o, err := mcpActionTarget(svc, mcpOrderActionInput{ID: in.ID}, "cancel")
 		if err != nil {
 			return nil, mcpOrderSummary{}, err
 		}
@@ -550,7 +551,16 @@ func mcpActionTarget(svc *orderService, in mcpOrderActionInput, action string) (
 			return nil, fmt.Errorf("order %s is Dismissed already", in.ID)
 		}
 		if phase != "Failed" && phase != "Cancelled" {
-			return nil, fmt.Errorf("order %s is %s: only Failed or Cancelled orders can be dismissed", in.ID, phase)
+			next := ""
+			switch {
+			case beforeMerge:
+				next = "; cancel it first (cancel_order)"
+			case phase == "TeardownPROpen" || phase == "TearingDown":
+				next = "; a teardown runs already (get_order)"
+			case phase != "Deleted":
+				next = "; tear it down to remove what it built (teardown_order)"
+			}
+			return nil, fmt.Errorf("order %s is %s: only Failed or Cancelled orders can be dismissed%s", in.ID, phase, next)
 		}
 	}
 	return o, nil
@@ -726,6 +736,12 @@ type mcpChangeRequest struct {
 	Reason     string         `json:"reason" jsonschema:"why the order changes, in the person's words; shown in the pull request"`
 	Reboot     string         `json:"reboot,omitempty" jsonschema:"VM resize only: when the new size reaches the guest (restart, grow filesystems): evening (default, 19:00-22:00 Europe/Berlin), now (right after the merge), at (with reboot_at) or none (the person restarts the VM)"`
 	RebootAt   string         `json:"reboot_at,omitempty" jsonschema:"with reboot at: start time, RFC 3339 with offset, at most 30 days ahead"`
+}
+
+// mcpCancelInput has no reason: the service takes none for a cancel, and a
+// reason that goes nowhere would be lost silently (claims#183).
+type mcpCancelInput struct {
+	ID string `json:"id" jsonschema:"the order ID (ord-...)"`
 }
 
 type mcpOrderActionInput struct {
