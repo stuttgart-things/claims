@@ -1,3 +1,10 @@
+## [0.43.4](https://github.com/stuttgart-things/claims/compare/v0.43.3...v0.43.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **orders:** watch does not end at Ready while a change is pending ([#191](https://github.com/stuttgart-things/claims/issues/191)) ([c0b2431](https://github.com/stuttgart-things/claims/commit/c0b24312fa1ac983250da2371903c5fef3b98c3e)), closes [stuttgart-things/stuttgart-things#5915](https://github.com/stuttgart-things/stuttgart-things/issues/5915)
+
 ## [0.43.3](https://github.com/stuttgart-things/claims/compare/v0.43.2...v0.43.3) (2026-12-24)
 
 
