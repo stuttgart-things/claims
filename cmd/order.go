@@ -965,7 +965,10 @@ out.
 PROpen waits for someone to approve (claims orders approve) or merge the
 pull request. While a teardown runs,
 Ready is not final: the watch goes on until Deleted, and fails when the
-teardown is withdrawn or cannot be delivered.`,
+teardown is withdrawn or cannot be delivered. The same while a change runs
+(claims orders change), from the moment it is asked for: the watch goes on
+until the order is Ready with the change, and fails when the change is
+withdrawn or fails.`,
 	Args: cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		exitOn(runOrdersWatch(os.Stdout, args[0]))
@@ -995,7 +998,7 @@ func runOrdersWatch(out io.Writer, id string) error {
 func watchOrder(out io.Writer, c *orders.Client, id, until string, timeout, interval time.Duration, verbose bool) (*orders.Order, error) {
 	deadline := time.Now().Add(timeout)
 	last, lastMsg := "", ""
-	sawTeardown := false
+	sawTeardown, sawChange := false, false
 	for {
 		o, err := c.Get(id)
 		if err != nil {
@@ -1029,6 +1032,10 @@ func watchOrder(out io.Writer, c *orders.Client, id, until string, timeout, inte
 				if ph == "Ready" && o.Address() != "" {
 					line += "  address " + o.Address()
 				}
+				// Right after claims orders change the order is still Ready.
+				if ph == "Ready" && o.Changing() && !o.TearingDown() {
+					line += fmt.Sprintf("  (change %d requested, its pull request follows)", o.Spec.Change.Attempt)
+				}
 				_, _ = fmt.Fprintln(out, strings.TrimRight(line, " "))
 			}
 			last, lastMsg = ph, o.Status.Message
@@ -1036,14 +1043,20 @@ func watchOrder(out io.Writer, c *orders.Client, id, until string, timeout, inte
 		if o.TearingDown() {
 			sawTeardown = true
 		}
-		switch outcome := o.TeardownOutcome(); {
+		if o.Changing() {
+			sawChange = true
+		}
+		switch outcome, change := o.TeardownOutcome(), o.ChangeOutcome(); {
 		case until != "" && o.Phase() == until:
 			return o, nil
 		case o.Phase() == "Failed" || o.Phase() == "Cancelled" || o.Phase() == "Dismissed":
 			return o, fmt.Errorf("order %s ended %s: %s", id, o.Phase(), o.Status.Message)
 		case sawTeardown && (outcome == "Withdrawn" || outcome == "Failed"):
 			return o, fmt.Errorf("teardown of order %s %s: %s", id, strings.ToLower(outcome), teardownWhy(o))
-		case orders.IsFinal(o.Phase()) && !o.TearingDown():
+		// A teardown takes over from a change that was still running.
+		case sawChange && !sawTeardown && (change == "Withdrawn" || change == "Failed"):
+			return o, fmt.Errorf("change %d of order %s %s: %s", o.Spec.Change.Attempt, id, strings.ToLower(change), changeWhy(o))
+		case orders.IsFinal(o.Phase()) && !o.TearingDown() && (o.Phase() != "Ready" || !o.Changing()):
 			return o, nil
 		case time.Now().After(deadline):
 			return o, fmt.Errorf("order %s is still %s after %s (claims orders watch %s goes on)", id, o.Phase(), timeout, id)

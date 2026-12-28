@@ -2,10 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"github.com/stuttgart-things/claims/internal/orders"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOrdersChange(t *testing.T) {
@@ -127,5 +131,70 @@ func TestRunRowWithdrawn(t *testing.T) {
 	}{Attempt: 3, Outcome: "Withdrawn", Run: "x/resize-vm.yaml"}
 	if got := runRow(&o); got != "none: change withdrawn" {
 		t.Errorf("withdrawn: %q", got)
+	}
+}
+
+// Right after the request the order is still Ready and its status does not
+// know the change yet: claims orders watch must not end there.
+func TestOrdersWatchPendingChange(t *testing.T) {
+	type step struct {
+		phase, outcome string
+		attempt        int
+	}
+	for name, c := range map[string]struct {
+		steps          []step
+		noChange       bool
+		timeout        time.Duration
+		want, wantErr  string
+		wantGets       int
+		wantChangeNote bool
+	}{
+		"changed": {steps: []step{{"Ready", "Changed", 1}, {"ChangePROpen", "", 2}, {"Changing", "", 2}, {"Ready", "Changed", 2}},
+			want: "https://example.com/pr/12", wantGets: 4, wantChangeNote: true},
+		"first change, no status yet": {steps: []step{{"Ready", "", 0}, {"ChangePROpen", "", 2}, {"Ready", "Changed", 2}},
+			want: "ChangePROpen", wantGets: 3, wantChangeNote: true},
+		"withdrawn": {steps: []step{{"Ready", "Changed", 1}, {"ChangePROpen", "", 2}, {"Ready", "Withdrawn", 2}},
+			wantErr: "change 2 of order ord-x withdrawn: too big", wantGets: 3, wantChangeNote: true},
+		"failed": {steps: []step{{"Ready", "Changed", 1}, {"Ready", "Failed", 2}},
+			wantErr: "change 2 of order ord-x failed: too big", wantGets: 2, wantChangeNote: true},
+		"times out": {steps: []step{{"Ready", "Changed", 1}}, timeout: 20 * time.Millisecond,
+			wantErr: "is still Ready after", wantChangeNote: true},
+		"an old withdrawn change ends at once": {steps: []step{{"Ready", "Withdrawn", 2}}, wantGets: 1},
+		"no change ends at once":               {steps: []step{{"Ready", "", 0}}, noChange: true, wantGets: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gets := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				st := c.steps[min(gets, len(c.steps)-1)]
+				gets++
+				spec, status := map[string]any{"template": "vm"}, map[string]any{"phase": st.phase}
+				if !c.noChange {
+					spec["change"] = map[string]any{"attempt": 2}
+				}
+				if st.attempt > 0 {
+					status["change"] = map[string]any{"attempt": st.attempt, "outcome": st.outcome,
+						"delivery": map[string]any{"pullRequest": map[string]any{"number": 12, "url": "https://example.com/pr/12"}}}
+					status["conditions"] = []any{map[string]any{"type": "Change", "status": "False", "message": "too big"}}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"name": "ord-x"}, "spec": spec, "status": status})
+			}))
+			defer srv.Close()
+			setupOrderTest(t)
+			t.Setenv(EnvOrdersURL, srv.URL)
+			if c.timeout > 0 {
+				orderWaitTimeout = c.timeout
+			}
+			var out bytes.Buffer
+			err := runOrdersWatch(&out, "ord-x")
+			if c.wantErr == "" && err != nil || c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
+				t.Fatalf("error %v, want %q\n%s", err, c.wantErr, out.String())
+			}
+			if c.wantGets > 0 && gets != c.wantGets {
+				t.Errorf("%d polls, want %d\n%s", gets, c.wantGets, out.String())
+			}
+			if !strings.Contains(out.String(), c.want) || strings.Contains(out.String(), "(change 2 requested, its pull request follows)") != c.wantChangeNote {
+				t.Errorf("output:\n%s", out.String())
+			}
+		})
 	}
 }

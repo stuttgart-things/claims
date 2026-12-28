@@ -187,8 +187,8 @@ deletes the object. Whoever may see the order may tear it down, and a human
 merges. `--auto-merge` works only for the orderer and only where a rule lists
 `actions: [teardown]` (`claims clusters` shows `for order, teardown`).
 `--wait` follows the order until `Deleted` and fails if the teardown is
-withdrawn. While a teardown runs, `claims orders watch` does not stop at
-`Ready`.
+withdrawn. While a teardown or a change runs, `claims orders watch` does not
+stop at `Ready`; it fails if the change is withdrawn.
 
 ```bash
 claims orders teardown ord-0123456789ab --auto-merge --wait
