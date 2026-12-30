@@ -1,3 +1,10 @@
+# [0.44.0](https://github.com/stuttgart-things/claims/compare/v0.43.4...v0.44.0) (2026-12-30)
+
+
+### Features
+
+* **orders:** know orders that wait for capacity, show names in the list ([#192](https://github.com/stuttgart-things/claims/issues/192)) ([8df5969](https://github.com/stuttgart-things/claims/commit/8df5969d28507c6c911f691c1fc677e70dabff4c))
+
 ## [0.43.4](https://github.com/stuttgart-things/claims/compare/v0.43.3...v0.43.4) (2026-12-28)
 
 
