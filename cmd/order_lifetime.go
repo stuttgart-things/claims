@@ -78,9 +78,13 @@ func runOrdersExtend(out io.Writer, id string) error {
 }
 
 // expiresText is "2026-12-27T10:00:00Z (in 6d)", or "" without an expiry.
+// While the order waits for capacity its lifetime does not count.
 func expiresText(o *orders.Order) string {
 	e := o.ExpiresAt()
 	if e == nil {
+		if o.LifetimePaused() && !orders.IsFinal(o.Phase()) {
+			return "the lifetime starts when there is room"
+		}
 		return ""
 	}
 	return e.UTC().Format(time.RFC3339) + " (" + inText(*e) + ")"

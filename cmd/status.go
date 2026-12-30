@@ -66,6 +66,7 @@ of the service, and do not show here.`,
   claims status demo -o json`,
 	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
+		timeoutSet = cmd.Flags().Changed("timeout")
 		exitOn(runStatus(os.Stdout, args))
 	},
 }

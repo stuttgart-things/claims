@@ -85,6 +85,20 @@ func IsFinal(phase string) bool {
 	return false
 }
 
+// WaitingForCapacity is the phase of an order that does not fit into its
+// capacity pool yet (machinery-order-service ADR 0010); nothing is in git.
+const WaitingForCapacity = "WaitingForCapacity"
+
+// BeforeMerge reports whether an order in phase is not merged yet, so it can
+// be cancelled (as the service's Phase.BeforeMerge).
+func BeforeMerge(phase string) bool {
+	switch phase {
+	case "", "Ordered", "Placed", WaitingForCapacity, "PROpen":
+		return true
+	}
+	return false
+}
+
 // Order is the part of an Order claims shows; Raw is the full object as the
 // service sent it (for -o json).
 type Order struct {
@@ -213,6 +227,9 @@ type Order struct {
 			Reason  string `json:"reason,omitempty"`
 			Message string `json:"message,omitempty"`
 		} `json:"conditions,omitempty"`
+		// Capacity is where the order stands in its capacity pool; nil for
+		// an order without one, or an older service.
+		Capacity *Capacity `json:"capacity,omitempty"`
 		// Usage is how to use what the order built (machinery-order-service
 		// #72), written while the order is Ready (claims#157).
 		Usage *Usage `json:"usage,omitempty"`
@@ -221,13 +238,28 @@ type Order struct {
 	Raw json.RawMessage `json:"-"`
 }
 
+// Capacity is an order's place in a capacity pool (machinery-order-service
+// ADR 0010).
+type Capacity struct {
+	Pool         string            `json:"pool"`
+	Demand       map[string]string `json:"demand,omitempty"`
+	WaitingSince *time.Time        `json:"waitingSince,omitempty"`
+	// Deadline is when a waiting order is cancelled.
+	Deadline   *time.Time `json:"deadline,omitempty"`
+	Position   int        `json:"position,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	AdmittedAt *time.Time `json:"admittedAt,omitempty"`
+}
+
 // Lifetime is an order's lifetime (machinery-order-service #30, ADR 0008).
 type Lifetime struct {
 	// Requested is a Go duration as the service writes it (168h0m0s).
-	Requested  string     `json:"requested"`
-	Source     string     `json:"source,omitempty"`
-	Rule       string     `json:"rule,omitempty"`
-	ExpiresAt  time.Time  `json:"expiresAt"`
+	Requested string    `json:"requested"`
+	Source    string    `json:"source,omitempty"`
+	Rule      string    `json:"rule,omitempty"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	// StartedAt is when it was started anew after a wait for capacity.
+	StartedAt  *time.Time `json:"startedAt,omitempty"`
 	Limit      *time.Time `json:"limit,omitempty"`
 	Extensions []struct {
 		By string    `json:"by,omitempty"`
@@ -251,14 +283,29 @@ type LifetimePolicy struct {
 	} `json:"rules,omitempty"`
 }
 
-// ExpiresAt is when o runs out: the earlier of its lifetime and its
+// LifetimePaused reports whether o's lifetime does not count now: o waits
+// for capacity, or left the queue and its lifetime was not started anew yet
+// (as the service's Order.LifetimePaused).
+func (o *Order) LifetimePaused() bool {
+	lt, c := o.Spec.Lifetime, o.Status.Capacity
+	if lt == nil {
+		return false
+	}
+	if o.Phase() == WaitingForCapacity {
+		return true
+	}
+	return c != nil && c.WaitingSince != nil && c.AdmittedAt != nil && (lt.StartedAt == nil || lt.StartedAt.Before(*c.AdmittedAt))
+}
+
+// ExpiresAt is when o runs out: the earlier of its lifetime (unless
+// LifetimePaused) and its
 // auto-merge rule's maxLifetime, as the service computes it. Both are in
 // the spec, so the answer of an extend already has the new expiry;
 // status.expiresAt follows only once the controller ran (#117). Without
 // either (an older service) status.expiresAt.
 func (o *Order) ExpiresAt() *time.Time {
 	var e *time.Time
-	if lt := o.Spec.Lifetime; lt != nil && !lt.ExpiresAt.IsZero() {
+	if lt := o.Spec.Lifetime; lt != nil && !lt.ExpiresAt.IsZero() && !o.LifetimePaused() {
 		t := lt.ExpiresAt
 		e = &t
 	}
@@ -266,7 +313,7 @@ func (o *Order) ExpiresAt() *time.Time {
 		t := *am.ExpiresAt
 		e = &t
 	}
-	if e == nil {
+	if e == nil && !o.LifetimePaused() {
 		return o.Status.ExpiresAt
 	}
 	return e

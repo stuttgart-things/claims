@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -35,13 +36,15 @@ var (
 	outputFlag      string
 	orderNonInter   bool
 
-	orderCluster      string
-	orderReason       string
-	orderAutoMerge    bool
-	orderParams       []string
-	orderParamsFile   string
-	orderWait         bool
-	orderWaitTimeout  time.Duration
+	orderCluster     string
+	orderReason      string
+	orderAutoMerge   bool
+	orderParams      []string
+	orderParamsFile  string
+	orderWait        bool
+	orderWaitTimeout time.Duration
+	// timeoutSet: --timeout was given, so a wait for capacity counts too.
+	timeoutSet        bool
 	ordersMine        bool
 	ordersPhase       string
 	ordersClusterFilt string
@@ -468,6 +471,7 @@ The result is the order ID and its phase. Follow it with
     -p name=demo -p size=small --auto-merge --wait   # if a rule allows it`,
 	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
+		timeoutSet = cmd.Flags().Changed("timeout")
 		exitOn(runOrder(os.Stdout, args))
 	},
 }
@@ -843,7 +847,8 @@ extend its lifetime (extend).
 Platform engineers approve or reject orders waiting in PROpen (pending,
 approve, reject); the service merges or closes the pull request.
 
-Phases: Ordered, PROpen (pull request open, waits for an approval or a merge), Merged,
+Phases: Ordered, WaitingForCapacity (no room yet, goes on by itself), PROpen
+(pull request open, waits for an approval or a merge), Merged,
 Applied, Building, Ready; or Cancelled, Failed (Dismissed once someone
 closed it). A teardown goes on with
 TeardownPROpen (delete-claim pull request open), TearingDown (merged, the
@@ -902,10 +907,10 @@ func writeOrderList(out io.Writer, list []*orders.Order) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "ID\tTEMPLATE\tCLUSTER\tPHASE\tAGE\tEXPIRES\tREQUESTED BY\tPR")
+	_, _ = fmt.Fprintln(tw, "ID\tNAME\tTEMPLATE\tCLUSTER\tPHASE\tAGE\tEXPIRES\tREQUESTED BY\tPR")
 	for _, o := range list {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", o.ID(), o.Spec.Template, o.Spec.Placement.ManagementCluster,
-			o.Phase(), age(o.Metadata.CreationTimestamp), expiresShort(o), o.Spec.RequestedBy, listPR(o))
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", o.ID(), firstNonEmpty(o.Name(), o.XRName(), "-"), o.Spec.Template,
+			o.Spec.Placement.ManagementCluster, o.Phase(), age(o.Metadata.CreationTimestamp), expiresShort(o), o.Spec.RequestedBy, listPR(o))
 	}
 	return tw.Flush()
 }
@@ -962,6 +967,10 @@ var ordersWatchCmd = &cobra.Command{
 --timeout. Exit code 1 when it ends Failed, Cancelled or Dismissed, or times
 out.
 
+WaitingForCapacity goes on by itself once there is room. That wait does not
+count for the default timeout; the service ends it (Cancelled) when it takes
+too long. A --timeout you give counts all of it.
+
 PROpen waits for someone to approve (claims orders approve) or merge the
 pull request. While a teardown runs,
 Ready is not final: the watch goes on until Deleted, and fails when the
@@ -971,6 +980,7 @@ until the order is Ready with the change, and fails when the change is
 withdrawn or fails.`,
 	Args: cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
+		timeoutSet = cmd.Flags().Changed("timeout")
 		exitOn(runOrdersWatch(os.Stdout, args[0]))
 	},
 }
@@ -996,7 +1006,7 @@ func runOrdersWatch(out io.Writer, id string) error {
 // watchOrder polls id until a final phase (or until), printing each change
 // when verbose.
 func watchOrder(out io.Writer, c *orders.Client, id, until string, timeout, interval time.Duration, verbose bool) (*orders.Order, error) {
-	deadline := time.Now().Add(timeout)
+	deadline, polled := time.Now().Add(timeout), time.Now()
 	last, lastMsg := "", ""
 	sawTeardown, sawChange := false, false
 	for {
@@ -1004,6 +1014,13 @@ func watchOrder(out io.Writer, c *orders.Client, id, until string, timeout, inte
 		if err != nil {
 			return nil, err
 		}
+		// The time in the queue is not the order's own; it has its own end
+		// (status.capacity.deadline).
+		now := time.Now()
+		if o.Phase() == orders.WaitingForCapacity && !timeoutSet {
+			deadline = deadline.Add(now.Sub(polled))
+		}
+		polled = now
 		// A line per phase change, and per new message within a phase (e.g.
 		// what an auto-merge waits for), so a long PROpen says why.
 		if ph := o.Phase(); ph != last || o.Status.Message != lastMsg {
@@ -1217,6 +1234,34 @@ func liveRow(o *orders.Order) string {
 	return s
 }
 
+// capacityRow is the Capacity row of claims orders get: what the order takes
+// from its pool and, while it waits, its place and until when it waits. What
+// is missing is in the message already.
+func capacityRow(o *orders.Order) string {
+	c := o.Status.Capacity
+	if c == nil {
+		return ""
+	}
+	s := "pool " + c.Pool
+	if len(c.Demand) > 0 {
+		names := slices.Sorted(maps.Keys(c.Demand))
+		for i, n := range names {
+			names[i] = n + " " + c.Demand[n]
+		}
+		s += ", takes " + strings.Join(names, ", ")
+	}
+	if o.Phase() != orders.WaitingForCapacity {
+		return s
+	}
+	if c.Position > 0 {
+		s += fmt.Sprintf("; position %d", c.Position)
+	}
+	if c.Deadline != nil {
+		s += "; waits until " + c.Deadline.UTC().Format(time.RFC3339) + " (" + inText(*c.Deadline) + "), then it is cancelled"
+	}
+	return s
+}
+
 // output helpers
 
 func printOrderLine(out io.Writer, o *orders.Order) {
@@ -1228,7 +1273,9 @@ func printOrderLine(out io.Writer, o *orders.Order) {
 	if am := o.Spec.AutoMerge; am != nil {
 		_, _ = fmt.Fprintf(out, "Auto-merge: the service merges the pull request once its checks pass (rule %s)\n", am.Rule)
 	}
-	if e := expiresText(o); e != "" {
+	if e := expiresText(o); o.ExpiresAt() == nil && e != "" {
+		_, _ = fmt.Fprintf(out, "Expires: %s\n", e)
+	} else if e != "" {
 		_, _ = fmt.Fprintf(out, "Expires: %s; extend it with claims orders extend %s\n", e, o.ID())
 	}
 }
@@ -1250,6 +1297,7 @@ func printOrder(out io.Writer, o *orders.Order) {
 	if am := o.Spec.AutoMerge; am != nil {
 		row("Auto-merge", "yes, rule "+am.Rule)
 	}
+	row("Capacity", capacityRow(o))
 	row("Lifetime", lifetimeRow(o))
 	row("Expires", expiresText(o))
 	row("Pull request", o.PRURL())
