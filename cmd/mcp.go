@@ -258,7 +258,7 @@ func newMCPServer(resolve func() (*orderService, error), clientConfirms bool) *m
 	yes := true
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "cancel_order",
-		Description: "Withdraw an order before its pull request is merged (phase Ordered, Placed or PROpen): the service closes the PR and the order ends Cancelled. " +
+		Description: "Withdraw an order before its pull request is merged (phase Ordered, Placed, WaitingForCapacity or PROpen): the service closes the PR and the order ends Cancelled. " +
 			"A merged order cannot be cancelled; use teardown_order. Before anything is sent the person is asked to confirm. " +
 			"The answer may still show the phase before the cancel: follow it with get_order until it is Cancelled. The service keeps no reason for a cancel.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &yes, IdempotentHint: true},
@@ -528,14 +528,14 @@ func mcpActionTarget(svc *orderService, in mcpOrderActionInput, action string) (
 		return nil, err
 	}
 	phase := o.Phase()
-	beforeMerge := phase == "" || phase == "Ordered" || phase == "Placed" || phase == "PROpen"
+	beforeMerge := orders.BeforeMerge(phase)
 	switch action {
 	case "cancel":
 		if !beforeMerge {
 			if phase == "Cancelled" {
 				return nil, fmt.Errorf("order %s is Cancelled already", in.ID)
 			}
-			return nil, fmt.Errorf("order %s is %s: only an order before the merge (Ordered, Placed, PROpen) can be cancelled; a merged one is torn down (teardown_order)", in.ID, phase)
+			return nil, fmt.Errorf("order %s is %s: only an order before the merge (Ordered, Placed, WaitingForCapacity, PROpen) can be cancelled; a merged one is torn down (teardown_order)", in.ID, phase)
 		}
 	case "teardown":
 		switch {

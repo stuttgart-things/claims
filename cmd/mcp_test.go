@@ -486,6 +486,7 @@ func testMCPOrderActions(t *testing.T) {
 	f.listItems = []map[string]any{
 		mcpOrderIn("ord-open", "PROpen"), mcpOrderIn("ord-ready", "Ready"),
 		mcpOrderIn("ord-failed", "Failed"), mcpOrderIn("ord-gone", "Deleted"),
+		mcpOrderIn("ord-wait", "WaitingForCapacity"),
 	}
 	var asked []string
 	answer := "decline"
@@ -541,6 +542,11 @@ func testMCPOrderActions(t *testing.T) {
 	}
 	if len(f.teardowns) != 1 || f.teardowns[0]["resourceVersion"] != "rv-ord-ready" || f.teardowns[0]["reason"] != "test done" || f.teardowns[0]["autoMerge"] != nil {
 		t.Errorf("teardown body %v", f.teardowns)
+	}
+
+	// An order that waits for capacity is not merged either.
+	if msg := mcpCall(t, cs, "cancel_order", map[string]any{"id": "ord-wait"}, &o); msg != "" || len(f.actions) != 3 {
+		t.Fatalf("cancel a waiting order: %q, actions %v", msg, f.actions)
 	}
 
 	// Refused before anyone is asked.

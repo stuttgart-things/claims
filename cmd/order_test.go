@@ -461,6 +461,7 @@ func setupOrderTest(t *testing.T) *fakeOrderService {
 		orderAutoMerge, orderLifetime, extendLifetime, extendUntil = false, "", "", ""
 		orderWait, orderNonInter, outputFlag = false, true, "table"
 		orderWaitTimeout, watchInterval, watchUntil = time.Minute, time.Millisecond, ""
+		timeoutSet = false
 		teardownReason, teardownAutoMerge, teardownWait, teardownTimeout = "", false, false, time.Minute
 		orderChangeParams, orderChangeReason, orderChangeAutoMerge, orderChangeWait, orderChangeTimeout = nil, "", false, false, time.Minute
 		orderChangeReboot, orderChangeRebootAt = "", ""

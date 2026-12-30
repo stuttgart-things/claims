@@ -128,6 +128,14 @@ waits for a human merge or an approval (never auto-merged). `claims orders exten
 it: the service closes that pull request again. `claims orders list` shows
 `EXPIRES`, `claims clusters` each cluster's default and max (`LIFETIME`).
 
+An order that does not fit into its capacity pool waits in the phase
+`WaitingForCapacity` (machinery-order-service ADR 0010) and goes on by itself
+once there is room. `claims orders get` shows its position and until when it
+waits; its lifetime starts after the wait, and `claims orders cancel` ends it.
+The default timeout of `--wait` and `--watch` leaves that wait out, so they can
+run for as long as the pool lets an order wait (e.g. 24h). In scripts, set
+`--timeout`: it then counts everything.
+
 `claims status` is the entry point to follow orders: order, then
 `claims status <name> --watch`, then `claims orders teardown` when done.
 
